@@ -27,9 +27,9 @@ class FinalizeTest(unittest.TestCase):
     def test_sorts_by_order_without_order_list(self):
         spine = Spine(name="s")
         spine.spines = [
-            SpineInfo("a", "a", order=2),
-            SpineInfo("b", "b", order=1),
-            SpineInfo("c", "c", order=3),
+            SpineInfo("a", "a", sorting_order=2),
+            SpineInfo("b", "b", sorting_order=1),
+            SpineInfo("c", "c", sorting_order=3),
         ]
         spine.finalize()
         self.assertEqual(["b", "a", "c"], [s.name for s in spine.spines])

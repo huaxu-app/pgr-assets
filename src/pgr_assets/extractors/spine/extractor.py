@@ -1,5 +1,6 @@
 import json
 import logging
+import math
 import os
 from dataclasses import dataclass
 from typing import Any, Protocol, cast
@@ -9,7 +10,7 @@ from UnityPy import classes
 
 from pgr_assets.converters.unity_to_json import jsonify
 
-from .models import BoneFollower, Spine, SpineInfo
+from .models import BoneFollower, Box, Follow, ImageInfo, Spine, SpineInfo
 from .quirks import apply_quirk
 
 logger = logging.getLogger("spine-extractor")
@@ -17,8 +18,8 @@ logger = logging.getLogger("spine-extractor")
 
 # PGR-specific MonoBehaviour scripts. UnityPy resolves these fields from the
 # Unity type tree at runtime, so they aren't on its typed classes. These
-# Protocols describe the shapes; `_script` reinterprets an object as one once
-# its script class has been confirmed at runtime.
+# Protocols describe the shapes, `_script` reinterprets an object as one once
+# its script class has been confirmed at runtime
 class _AtlasAsset(Protocol):
     atlasFile: classes.PPtr[classes.TextAsset]
     materials: list[classes.PPtr[classes.Material]]
@@ -38,6 +39,24 @@ class _SkeletonGraphic(Protocol):
 class _BoneFollowerGraphic(Protocol):
     boneName: str
     skeletonGraphic: classes.PPtr[_SkeletonGraphic]
+    followXYPosition: int
+    followBoneRotation: int
+    followLocalScale: int
+    followParentWorldScale: int
+
+
+class _Graphic(Protocol):
+    m_Color: classes.ColorRGBA
+
+
+class _RawImage(_Graphic, Protocol):
+    m_Texture: classes.PPtr[classes.Texture]
+
+
+class _Image(_Graphic, Protocol):
+    m_Sprite: classes.PPtr[classes.Sprite]
+    m_Type: int
+    m_PreserveAspect: int
 
 
 class _UiObject(Protocol):
@@ -51,12 +70,8 @@ class _XEffectScaler(Protocol):
 
 def _script[T](obj: object, _proto: type[T]) -> T:
     """
-    Reinterpret a UnityPy object as the given MonoBehaviour Protocol.
-
-    This is an *unchecked* cast and performs no runtime or static validation:
-    the Protocols only document the expected field shapes. The caller is
-    responsible for having confirmed ``m_Script.read().m_ClassName`` matches
-    before calling, otherwise attribute access will fail at runtime.
+    Reinterpret a UnityPy object as the given MonoBehaviour Protocol, unchecked,
+    so the caller confirms ``m_Script.read().m_ClassName`` first
     """
     return cast(Any, obj)
 
@@ -76,31 +91,161 @@ def _component_ptr(
 GRAPHIC_PIXELS_PER_UNIT = 100
 
 SKELETON_CLASSES = frozenset({"SkeletonGraphic", "SkeletonRenderer"})
+IMAGE_CLASSES = frozenset({"RawImage", "Image"})
+MASK_CLASSES = frozenset({"RectMask2D", "Mask"})
+
+# A prefab root lays out against the screen at PGR's reference resolution
+LAYOUT_CANVAS = (-960.0, -540.0, 1920.0, 1080.0)
+
+type Rect = tuple[float, float, float, float]
+
+
+def _layout(transform: classes.Transform, parent: Rect) -> tuple[float, float, Rect]:
+    """
+    Pivot position in the parent's space and the rect around it, as min x, min
+    y, width, height. PGR builds leave a RectTransform's m_LocalPosition at
+    zero, the anchors are what place it
+    """
+    if not isinstance(transform, classes.RectTransform):
+        pos = transform.m_LocalPosition
+        assert pos is not None
+        return pos.x, pos.y, parent
+
+    lo, hi, pivot = transform.m_AnchorMin, transform.m_AnchorMax, transform.m_Pivot
+    delta, offset = transform.m_SizeDelta, transform.m_AnchoredPosition
+    assert lo is not None and hi is not None and pivot is not None
+    assert delta is not None and offset is not None
+    px, py, pw, ph = parent
+    w = pw * (hi.x - lo.x) + delta.x
+    h = ph * (hi.y - lo.y) + delta.y
+    x = px + pw * (lo.x + (hi.x - lo.x) * pivot.x) + offset.x
+    y = py + ph * (lo.y + (hi.y - lo.y) * pivot.y) + offset.y
+    return x, y, (-pivot.x * w, -pivot.y * h, w, h)
+
+
+def _quarter_turns(rotation: float) -> int | None:
+    turns = round(rotation / 90)
+    return turns % 4 if abs(rotation - 90 * turns) < 0.5 else None
+
+
+@dataclass(frozen=True)
+class Frame:
+    """
+    Uniform scale and z rotation, counterclockwise in degrees, then a move
+    """
+
+    x: float = 0.0
+    y: float = 0.0
+    scale: float = 1.0
+    rotation: float = 0.0
+
+    def point(self, x: float, y: float) -> tuple[float, float]:
+        cos = math.cos(math.radians(self.rotation))
+        sin = math.sin(math.radians(self.rotation))
+        return (
+            self.x + (cos * x - sin * y) * self.scale,
+            self.y + (sin * x + cos * y) * self.scale,
+        )
+
+    def then(self, x: float, y: float, scale: float, rotation: float) -> "Frame":
+        return Frame(*self.point(x, y), self.scale * scale, self.rotation + rotation)
+
+    def box(self, rect: Rect) -> Box:
+        """
+        A rect in this frame as center and size outside it, right angles only
+        """
+        x, y, w, h = rect
+        cx, cy = self.point(x + w / 2, y + h / 2)
+        w, h = abs(w * self.scale), abs(h * self.scale)
+        if (_quarter_turns(self.rotation) or 0) % 2:
+            w, h = h, w
+        return cx, cy, w, h
+
+
+def _z_rotation(transform: classes.Transform) -> float:
+    # Tilts out of the canvas plane only show up as sub-degree noise
+    q = transform.m_LocalRotation
+    assert q is not None
+    return math.degrees(2 * math.atan2(q.z, q.w))
 
 
 @dataclass(frozen=True)
 class Placement:
     """
-    Where a GameObject sits in prefab root space, and whether it draws at all.
+    Where a GameObject sits in prefab root space and whether it draws at all
+
+    Below a BoneFollowerGraphic the frame restarts at the bone, which the
+    follower snaps to at runtime whatever its own transform says
     """
 
     active: bool = True
-    position: tuple[float, float] = (0.0, 0.0)
-    scale: float = 1.0
+    root: Frame = Frame()
+    frame: Frame = Frame()
+    rect: Rect = LAYOUT_CANVAS
+    alpha: float = 1.0
+    clip: Box | None = None
+    follow: Follow | None = None
+    sorting_order: int = 0
 
-    # x scale stands in for both axes and rotation is ignored, no 4.7.0 rig needs either
-    def child(self, transform: classes.Transform, active: bool) -> "Placement":
-        pos = transform.m_LocalPosition
-        scale = transform.m_LocalScale
-        assert pos is not None and scale is not None
+    # x scale stands in for both axes, no 4.7.0 rig scales them apart
+    def child(
+        self,
+        transform: classes.Transform,
+        active: bool,
+        alpha: float = 1.0,
+        follow: Follow | None = None,
+        mask: bool = False,
+        canvas: int | None = None,
+        root: bool = False,
+    ) -> "Placement":
+        x, y, rect = _layout(transform, self.rect)
+        # Where the root lands is up to whatever the game parents it under
+        if root:
+            x = y = 0.0
+        local_scale = transform.m_LocalScale
+        assert local_scale is not None
+        rotation = _z_rotation(transform)
+        here = self.root.then(x, y, local_scale.x, rotation)
+
+        if follow is not None:
+            frame = Frame(scale=self.frame.scale)
+        else:
+            follow = self.follow
+            frame = self.frame.then(x, y, local_scale.x, rotation)
+
+        clip, sorting_order = self.clip, self.sorting_order
+        # An override sorting Canvas batches on its own, masks above it stop there
+        if canvas is not None:
+            clip, sorting_order = None, canvas
+        if mask:
+            clip = _intersect(clip, here.box(rect))
+
         return Placement(
-            self.active and active,
-            (
-                self.position[0] + pos.x * self.scale,
-                self.position[1] + pos.y * self.scale,
-            ),
-            self.scale * scale.x,
+            active=self.active and active,
+            root=here,
+            frame=frame,
+            rect=rect,
+            alpha=self.alpha * alpha,
+            clip=clip,
+            follow=follow,
+            sorting_order=sorting_order,
         )
+
+
+def _intersect(a: Box | None, b: Box) -> Box:
+    if a is None:
+        return b
+    x0 = max(a[0] - a[2] / 2, b[0] - b[2] / 2)
+    y0 = max(a[1] - a[3] / 2, b[1] - b[3] / 2)
+    x1 = min(a[0] + a[2] / 2, b[0] + b[2] / 2)
+    y1 = min(a[1] + a[3] / 2, b[1] + b[3] / 2)
+    w, h = max(x1 - x0, 0.0), max(y1 - y0, 0.0)
+    return x0 + w / 2, y0 + h / 2, w, h
+
+
+def _round[T: tuple[float, ...]](values: T) -> T:
+    # float32 soup, 0.01 * 100 lands on 0.99999998 otherwise
+    return cast(T, tuple(round(v, 4) for v in values))
 
 
 def texture_from_material(mat: classes.Material) -> tuple[str, Image.Image] | None:
@@ -116,7 +261,7 @@ def texture_from_material(mat: classes.Material) -> tuple[str, Image.Image] | No
 def crawl(
     go: classes.GameObject,
     spine: Spine,
-    parent: Placement,
+    parent: Placement | None = None,
     followers: tuple[BoneFollower, ...] = (),
 ) -> None:
     """
@@ -130,29 +275,49 @@ def crawl(
         for c in components
         if isinstance(c, (classes.RectTransform, classes.Transform))
     )
-    here = parent.child(transform, bool(go.m_IsActive))
     scripts = [
         (c, c.m_Script.read().m_ClassName)
         for c in components
         if isinstance(c, classes.MonoBehaviour)
     ]
+    outer = parent or Placement()
 
+    follow = None
     # A follower also carries a skeleton on its own GameObject
     for obj, class_name in scripts:
-        if class_name == "BoneFollowerGraphic":
-            follower = handle_bone_follower(obj)
-            spine.bone_followers.append(follower)
-            followers = (*followers, follower)
+        if class_name != "BoneFollowerGraphic" or not obj.m_Enabled:
+            continue
+        if not (outer.active and go.m_IsActive):
+            continue
+        follower, follow = handle_bone_follower(obj)
+        spine.bone_followers.append(follower)
+        followers = (*followers, follower)
+
+    here = outer.child(
+        transform,
+        bool(go.m_IsActive),
+        _group_alpha(components),
+        follow,
+        any(
+            class_name in MASK_CLASSES and obj.m_Enabled for obj, class_name in scripts
+        ),
+        _override_sorting(components),
+        root=parent is None,
+    )
 
     for obj, class_name in scripts:
-        if class_name in SKELETON_CLASSES:
-            if not here.active:
-                continue
-            skeleton = handle_skeleton(go, components, here)
+        if class_name in SKELETON_CLASSES and here.active:
+            skeleton = handle_skeleton(go, transform, components, scripts, here)
             if skeleton is not None:
+                skeleton.seq = len(spine.spines) + len(spine.images)
                 spine.spines.append(skeleton)
                 for follower in followers:
                     follower.spines.add(skeleton.name)
+        elif class_name in IMAGE_CLASSES and here.active:
+            image = handle_image(obj, class_name, here)
+            if image is not None:
+                image.seq = len(spine.spines) + len(spine.images)
+                spine.images.append(image)
         elif class_name == "UiObject":
             logger.debug("Got UiObject -> likely Movie Spine")
             ui = _script(obj, _UiObject)
@@ -171,32 +336,95 @@ def crawl(
         )
 
 
+def _group_alpha(components: list[Any]) -> float:
+    alpha = 1.0
+    for c in components:
+        if isinstance(c, classes.CanvasGroup) and c.m_Enabled:
+            alpha *= c.m_Alpha
+    return alpha
+
+
+def _override_sorting(components: list[Any]) -> int | None:
+    for c in components:
+        if isinstance(c, classes.Canvas) and c.m_Enabled and c.m_OverrideSorting:
+            return c.m_SortingOrder
+    return None
+
+
+def handle_image(
+    obj: classes.MonoBehaviour,
+    class_name: str,
+    here: Placement,
+) -> ImageInfo | None:
+    graphic = _script(obj, _Graphic)
+    alpha = graphic.m_Color.a * here.alpha
+    if not obj.m_Enabled or alpha <= 0:
+        return None
+    turns = _quarter_turns(here.frame.rotation)
+    if turns is None:
+        logger.debug(f"Skipping image rotated {here.frame.rotation}")
+        return None
+
+    if class_name == "RawImage":
+        raw = _script(obj, _RawImage)
+        if raw.m_Texture.path_id == 0:
+            return None
+        texture = raw.m_Texture.read()
+        if not isinstance(texture, classes.Texture2D):
+            logger.debug(f"Skipping RawImage on {type(texture).__name__}")
+            return None
+        name, picture = texture.m_Name, texture.image
+    else:
+        sprite_image = _script(obj, _Image)
+        # Sliced, tiled and filled sprites only show up as raycast frames
+        if sprite_image.m_Sprite.path_id == 0 or sprite_image.m_Type != 0:
+            return None
+        if sprite_image.m_PreserveAspect:
+            logger.debug("Skipping Image with preserveAspect")
+            return None
+        sprite = sprite_image.m_Sprite.read()
+        name, picture = sprite.m_Name, sprite.image
+
+    # Turned once here so the image still draws axis aligned
+    if turns:
+        name, picture = f"{name}_{90 * turns}", picture.rotate(90 * turns, expand=True)
+
+    x, y, w, h = here.frame.box(here.rect)
+    return ImageInfo(
+        texture=name,
+        image=picture,
+        position=_round((x, y)),
+        size=_round((w, h)),
+        alpha=round(alpha, 4),
+        sorting_order=here.sorting_order,
+        follow=here.follow,
+        clip=_round(here.clip) if here.clip is not None else None,
+    )
+
+
 def handle_skeleton(
     skeleton_object: classes.GameObject,
+    transform: classes.Transform,
     components: list[Any],
+    scripts: list[tuple[classes.MonoBehaviour, str]],
     here: Placement,
 ) -> SpineInfo | None:
     spine = SpineInfo("<unknown>", skeleton_object.m_Name)
     spine.ids.add(_path_id(skeleton_object))
-    # float32 soup, 0.01 * 100 lands on 0.99999998 otherwise
-    spine.position = (round(here.position[0], 4), round(here.position[1], 4))
+    spine.ids.update(_path_id(c) for c in components)
+    spine.position = _round((here.root.x, here.root.y))
+    if here.clip is not None:
+        spine.clip = _round(here.clip)
+    spine.sorting_order = here.sorting_order
+    for c in components:
+        if isinstance(c, classes.MeshRenderer) and c.m_SortingOrder is not None:
+            spine.sorting_order = c.m_SortingOrder
+    if isinstance(transform, classes.RectTransform):
+        pivot = transform.m_Pivot
+        assert pivot is not None
+        spine.pivot = (pivot.x, pivot.y)
 
-    for obj in components:
-        spine.ids.add(_path_id(obj))
-
-        if isinstance(obj, classes.RectTransform):
-            pivot = obj.m_Pivot
-            assert pivot is not None
-            spine.pivot = (pivot.x, pivot.y)
-        elif not isinstance(obj, classes.Transform):
-            sort_order: int | None = getattr(obj, "m_SortingOrder", None)
-            if sort_order is not None:
-                spine.order = sort_order
-
-        if not isinstance(obj, classes.MonoBehaviour):
-            continue
-
-        script_type = obj.m_Script.read().m_ClassName
+    for obj, script_type in scripts:
         anim = getattr(obj, "_animationName", None) or getattr(
             obj, "animationName", None
         )
@@ -205,14 +433,14 @@ def handle_skeleton(
 
         if script_type in SKELETON_CLASSES:
             sk = _script(obj, _SkeletonGraphic)
-            # Try get the texture from the material, this is one route, the other is through the atlas assets
+            # Material texture first, atlas materials otherwise
             if script_type == "SkeletonGraphic" and sk.m_Material.path_id != 0:
                 tex = texture_from_material(sk.m_Material.read())
                 if tex is not None:
                     spine.textures.append(tex)
 
             skeleton_data_asset = sk.skeletonDataAsset.read()
-            scale = here.scale * skeleton_data_asset.scale
+            scale = here.root.scale * skeleton_data_asset.scale
             if script_type == "SkeletonGraphic":
                 scale *= GRAPHIC_PIXELS_PER_UNIT
             spine.scale = round(scale, 4)
@@ -239,14 +467,28 @@ def handle_skeleton(
         return None
 
 
-def handle_bone_follower(obj: classes.MonoBehaviour) -> BoneFollower:
-    follower_script = _script(obj, _BoneFollowerGraphic)
-    return BoneFollower(
-        follower_script.boneName,
-        follower_script.skeletonGraphic.read()
+def handle_bone_follower(
+    obj: classes.MonoBehaviour,
+) -> tuple[BoneFollower, Follow | None]:
+    """
+    The follower and, when it moves with the bone, the frame it gives images
+    """
+    script = _script(obj, _BoneFollowerGraphic)
+    follower = BoneFollower(
+        script.boneName,
+        script.skeletonGraphic.read()
         .skeletonDataAsset.read()
         .skeletonJSON.read()
         .m_Name,
+    )
+    if not script.followXYPosition:
+        return follower, None
+    return follower, Follow(
+        follower.skeleton,
+        follower.bone,
+        bool(script.followBoneRotation),
+        bool(script.followLocalScale),
+        bool(script.followParentWorldScale),
     )
 
 
@@ -259,7 +501,7 @@ def extract_spine(
     spine = Spine(name)
 
     for o in obj:
-        crawl(o, spine, Placement())
+        crawl(o, spine)
 
     spine.finalize()
     apply_quirk(spine)
