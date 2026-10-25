@@ -1,3 +1,4 @@
+import io
 import json
 import logging
 import os
@@ -7,10 +8,19 @@ from typing import Any
 
 from PIL import Image
 
+from pgr_assets.store import write_bytes
+
 logger = logging.getLogger("spine-extractor")
 
 # Center x, center y, width, height
 type Box = tuple[float, float, float, float]
+
+
+def write_png(path: str, image: Image.Image) -> None:
+    # Staging is deduped into hardlinks, writing in place would edit every copy
+    buffer = io.BytesIO()
+    image.save(buffer, format="PNG")
+    write_bytes(path, buffer.getvalue())
 
 
 @dataclass
@@ -63,15 +73,19 @@ class SpineInfo:
         name = self.name
         if name.endswith(".skel"):
             name = self.name.removesuffix(".skel")
-            with open(os.path.join(output_dir, name + ".skel"), "wb") as f:
-                f.write(self.json.encode("utf-8", "surrogateescape"))
+            write_bytes(
+                os.path.join(output_dir, name + ".skel"),
+                self.json.encode("utf-8", "surrogateescape"),
+            )
         else:
-            with open(os.path.join(output_dir, name + ".json"), "w") as f:
-                f.write(self.json)
-        with open(os.path.join(output_dir, name + ".atlas"), "w") as f:
-            f.write(self.atlas)
+            write_bytes(
+                os.path.join(output_dir, name + ".json"), self.json.encode("utf-8")
+            )
+        write_bytes(
+            os.path.join(output_dir, name + ".atlas"), self.atlas.encode("utf-8")
+        )
         for name, image in self.textures:
-            image.save(os.path.join(output_dir, name + ".png"))
+            write_png(os.path.join(output_dir, name + ".png"), image)
 
 
 @dataclass
@@ -257,9 +271,11 @@ class Spine:
     def write(self, output_dir: str) -> None:
         subdir = os.path.join(output_dir, self.name)
         os.makedirs(subdir, exist_ok=True)
-        with open(os.path.join(subdir, "index.json"), "w") as f:
-            json.dump(self.to_json(), f, indent=4)
+        write_bytes(
+            os.path.join(subdir, "index.json"),
+            json.dumps(self.to_json(), indent=4).encode("utf-8"),
+        )
         for spine in self.spines:
             spine.write(subdir)
         for texture, image in {x.texture: x.image for x in self.images}.items():
-            image.save(os.path.join(subdir, texture + ".png"))
+            write_png(os.path.join(subdir, texture + ".png"), image)
