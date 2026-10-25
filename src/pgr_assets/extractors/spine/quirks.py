@@ -45,6 +45,11 @@ quirks = {
     "activityspine/activity21/activity21": {"all_scale": 0.26},
     "activityspine/activityspinechunjieqishi": {"render": "short"},
     "uispine/uigoldenminerspine": {"all_scale": 0.14, "size": (100, 100)},
+    # Prefab framing crops most of the art, matches wgaa-archive
+    "4_6_spine/v46_uiconcertpreheating/v46_tuningstage1_luxiya": {
+        "all_scale": 0.753,
+        "all_position": (-81, -25),
+    },
     "2-12spine/uihitmouse2-12spine": {
         "all_scale": 1,
         "size": (1000, 1000),
@@ -129,6 +134,10 @@ def find_quirk(name: str) -> dict | None:
     return None
 
 
+def _scaled(values: tuple[float, float], ratio: float) -> tuple[float, float]:
+    return round(values[0] * ratio, 4), round(values[1] * ratio, 4)
+
+
 def apply_quirk(spine: Spine) -> None:
     quirk = find_quirk(spine.name)
     if quirk is None:
@@ -136,6 +145,12 @@ def apply_quirk(spine: Spine) -> None:
 
     if quirk.get("all_scale") is not None:
         for s in spine.spines:
+            # Followed images sit in bone space, which leaves out the skeleton scale
+            ratio = quirk["all_scale"] / s.scale
+            for image in spine.images:
+                if image.follow is not None and image.follow.skeleton == s.name:
+                    image.position = _scaled(image.position, ratio)
+                    image.size = _scaled(image.size, ratio)
             s.scale = quirk["all_scale"]
 
     if quirk.get("size") is not None:
