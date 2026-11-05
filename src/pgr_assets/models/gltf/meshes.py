@@ -50,11 +50,12 @@ class Meshes:
         ):
             attributes.JOINTS_0 = blob.add_vec4_ushort(geometry.joints)
             attributes.WEIGHTS_0 = blob.add_vec4(geometry.weights)
+            root_bone = part.skin.root_bone
             self.skins.append(
                 gl.Skin(
                     joints=part.skin.joints,
                     inverseBindMatrices=blob.add_mat4(part.skin.inverse_bind),
-                    skeleton=part.skin.root_bone,
+                    extras={} if root_bone is None else {"rootBone": root_bone},
                 )
             )
             node.skin = len(self.skins) - 1
