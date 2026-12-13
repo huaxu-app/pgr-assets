@@ -1,12 +1,18 @@
 import concurrent.futures
+import ctypes
+import dbm.sqlite3
+import gc
 import json
 import logging
 import os
+import signal
+import sqlite3
 import sys
+from collections.abc import MutableMapping
+from contextlib import nullcontext
 from multiprocessing.queues import Queue
 from typing import Optional
 
-import UnityPy
 from tqdm import tqdm
 
 from pgr_assets import extractors
@@ -18,17 +24,27 @@ from pgr_assets.audio.variants import (
     write_aggregate,
     write_bank_variants,
 )
+from pgr_assets.disk import write_bytes
+from pgr_assets.game import BlobNotFoundException, Game, SourceError
 from pgr_assets.image_names import find_ambiguous_images, make_image_reference
 from pgr_assets.logging_setup import log_to_queue, worker_logs
-from pgr_assets.sources import SourceError, SourceSet
-from pgr_assets.sources.sourceset import BlobNotFoundException
 
 from ..extractors.video_encoders import BaseVideoEncoder, HlsEncoder, WebMp4Encoder
-from .helpers import BundleCommandArgs, build_source_set, selected_bundles
+from .helpers import BundleCommandArgs, open_game_from_args, selected_bundles
 
 logger = logging.getLogger("pgr-assets")
 
 AUDIO_KEY = 62855594017927612
+
+PR_SET_PDEATHSIG = 1
+
+# Memory follows bundle size, so bundles from this size on run first, on fewer
+# workers that each encode on several threads
+HEAVY_BUNDLE_SIZE = 10 * 2**20
+ENCODE_THREADS = 4
+
+# What process() converts; the manifest and patch bytes own asset paths too
+_HANDLED = (".ab", ".acb", ".awb", ".usm")
 
 # Worker-local handle to the shared State.
 _WORKER_STATE: Optional["State"] = None
@@ -40,7 +56,7 @@ class ExtractCommand(BundleCommandArgs):
     hls: bool = False  # Write HLS variants alongside MP4 videos
     no_webp: bool = False  # Skip WebP images and thumbnails, write PNG only
 
-    cache: str | None = None  # Path to sha1 cache file
+    cache: str | None = None  # Skip cache, one sha1 per extracted bundle
     write_settings: bool = (
         False  # Write preset, version and asset metadata to settings.json
     )
@@ -55,25 +71,18 @@ class ExtractCommand(BundleCommandArgs):
 
 class State:
     output_dir: str
-    sources: SourceSet
+    game: Game
     cues: CueRegistry
-    decrypt_key: str
     convert_binary_tables: bool
     webp: bool
     audio_format: AudioFormat
-    game_version: tuple[int, int]
     video_encoders: list[BaseVideoEncoder]
     ambiguous_images: dict[str, str]
 
-    def __init__(self, sources: SourceSet, args: ExtractCommand, decrypt_key: str):
-        version = sources.version()
-        assert version is not None, "source version could not be determined"
-        self.game_version = (version[0], version[1])
-
-        self.sources = sources
-        self.cues = CueRegistry(self.game_version)
+    def __init__(self, game: Game, args: ExtractCommand):
+        self.game = game
+        self.cues = CueRegistry()
         self.output_dir = args.output
-        self.decrypt_key = decrypt_key
         self.convert_binary_tables = args.convert_binary_tables
         self.webp = not args.no_webp
         self.audio_format = WAV if args.raw_audio else MP3
@@ -84,20 +93,25 @@ class State:
             self.video_encoders.append(HlsEncoder())
 
     def load_cues(self):
-        self.cues.init(self.sources)
+        self.cues.init(self.game)
+
+
+def is_heavy(bundle: str, state: State) -> bool:
+    size = state.game.catalog.entries[bundle].size
+    return bundle.endswith(".ab") and size >= HEAVY_BUNDLE_SIZE
 
 
 def process_bundle(bundle: str, state: State):
-    bundle_data = state.sources.find_bundle(bundle)
-    env = UnityPy.load(bundle_data)
+    env = state.game.load(bundle)
     logger.debug(f"Extracting {bundle}")
     extractors.extract_bundle(
         env,
         output_dir=state.output_dir,
-        game_version=state.game_version,
+        game_version=state.game.version[:2],
         allow_binary_table_convert=state.convert_binary_tables,
         ambiguous_images=state.ambiguous_images,
         webp=state.webp,
+        encode_threads=ENCODE_THREADS if is_heavy(bundle, state) else 1,
     )
 
 
@@ -109,15 +123,15 @@ def process_audio(bundle: str, state: State):
     if cue_sheet is not None:
         acb_file = cue_sheet.acb
         base_name = cue_sheet.base_name
-        acb_data = state.sources.find_bundle(cue_sheet.acb)
+        acb_data = state.game.fetch(cue_sheet.acb)
         if cue_sheet.awb:
-            awb_data = state.sources.find_bundle(cue_sheet.awb)
+            awb_data = state.game.fetch(cue_sheet.awb)
     else:
         acb_file = bundle
         base_name = sheet_base_name(bundle)
-        acb_data = state.sources.find_bundle(bundle)
+        acb_data = state.game.fetch(bundle)
         try:
-            awb_data = state.sources.find_bundle(bundle.replace(".acb", ".awb"))
+            awb_data = state.game.fetch(bundle.replace(".acb", ".awb"))
         except SourceError:
             # AWB is optional (the ACB may carry its waveforms inline) and its
             # absence or an unreachable CDN shouldn't fail the ACB.
@@ -135,7 +149,7 @@ def process_usm(bundle: str, state: State):
         raise RuntimeError("No video encoders specified, cannot encode videos")
 
     filename = bundle.split("/", 2)[2].split(".")[0].lower()
-    data = state.sources.find_bundle(bundle)
+    data = state.game.fetch(bundle)
     usm = extractors.PGRUSM(data, key=AUDIO_KEY)
     logger.debug(f"Extracting {filename}")
     usm.extract_video(
@@ -143,11 +157,24 @@ def process_usm(bundle: str, state: State):
     )
 
 
-def _init_worker(state: State, queue: Queue, level: int):
+def _die_with_parent(parent: int):
+    """
+    A killed parent leaves pool workers blocked on their queue for good, holding
+    on to all of their memory
+    """
+    if sys.platform != "linux":
+        return
+    ctypes.CDLL(None).prctl(PR_SET_PDEATHSIG, signal.SIGKILL)
+    # The parent may already be gone by the time the signal is armed
+    if os.getppid() != parent:
+        os._exit(1)
+
+
+def _init_worker(state: State, queue: Queue, level: int, parent: int):
+    _die_with_parent(parent)
     log_to_queue(queue, level)
     global _WORKER_STATE
     _WORKER_STATE = state
-    UnityPy.set_assetbundle_decrypt_key(state.decrypt_key)
 
 
 def process(bundle: str) -> bool:
@@ -156,6 +183,9 @@ def process(bundle: str) -> bool:
     try:
         if bundle.endswith(".ab"):
             process_bundle(bundle, state)
+            # UnityPy environments are cycles, and the collector counts objects
+            # rather than bytes, so a dead bundle would otherwise linger
+            gc.collect()
         elif bundle.endswith(".acb"):
             process_audio(bundle, state)
         elif bundle.endswith(".awb"):
@@ -174,44 +204,14 @@ def process(bundle: str) -> bool:
         return False
 
 
-def determine_sha1_cache_skip(file: str, bundles: set[str], state: State) -> set[str]:
-    if not os.path.exists(file):
-        return bundles
-
-    with open(file, "r") as f:
-        cached = json.load(f)
-
-    wanted = set()
-
-    for bundle in bundles:
-        if bundle in cached and state.sources.bundle_sha1(bundle) == cached[bundle]:
-            logger.debug(f"Skipping {bundle} due to cache")
-            continue
-        wanted.add(bundle)
-
-    return wanted
-
-
-def write_sha1_cache(file: str, entries: dict):
-    with open(file, "w") as f:
-        json.dump(entries, f)
-
-
 def execute_in_pool(
     bundles: list[str],
     state: State,
-    cache: str | None,
+    cache: MutableMapping[bytes, bytes] | None,
     use_processes: bool,
     max_workers: int | None = None,
-    checkpoint_step: int = 100,
 ) -> int:
     fail_count = 0
-
-    cache_entries: dict = {}
-    if cache and os.path.exists(cache):
-        with open(cache, "r") as f:
-            cache_entries = json.load(f)
-    since_checkpoint = 0
 
     with worker_logs() as (queue, level):
         if use_processes:
@@ -220,7 +220,7 @@ def execute_in_pool(
             executor = concurrent.futures.ProcessPoolExecutor(
                 max_workers=max_workers,
                 initializer=_init_worker,
-                initargs=(state, queue, level),
+                initargs=(state, queue, level, os.getpid()),
             )
         else:
             # Threads use this process's shared worker state.
@@ -244,18 +244,12 @@ def execute_in_pool(
                     logger.exception(f"Worker crashed on {bundle}", exc_info=e)
                     ok = False
 
-                if ok:
-                    if cache:
-                        cache_entries[bundle] = state.sources.bundle_sha1(bundle)
-                        since_checkpoint += 1
-                        if since_checkpoint >= checkpoint_step:
-                            write_sha1_cache(cache, cache_entries)
-                            since_checkpoint = 0
-                else:
+                if not ok:
                     fail_count += 1
+                    continue
 
-    if cache:
-        write_sha1_cache(cache, cache_entries)
+                if cache is not None:
+                    cache[bundle.encode()] = state.game.catalog.entries[bundle].sha1.encode()
 
     return fail_count
 
@@ -270,29 +264,82 @@ def report_results(ok_count: int, fail_count: int):
 
 
 def extract_cmd(args: ExtractCommand):
-    resolved = build_source_set(args)
-    ss = resolved.sources
+    game = open_game_from_args(args)
+    state = State(game, args)
+    state.ambiguous_images = find_ambiguous_images(game.catalog.owners)
 
-    state = State(ss, args, resolved.decrypt_key)
-
-    # Derive collisions from every bundle the source knows about
-    state.ambiguous_images = find_ambiguous_images(ss.list_all_bundles())
-
-    listed_bundles = selected_bundles(args, ss)
+    listed_bundles = selected_bundles(args, game.catalog)
 
     if len(listed_bundles) == 0:
         logger.error("No bundles specified")
         sys.exit(1)
 
+    unhandled = {b for b in listed_bundles if not b.endswith(_HANDLED)}
+    if unhandled:
+        logger.info(f"Leaving out {len(unhandled)} files extract does not convert")
+        listed_bundles -= unhandled
+
     has_audio = any(bundle.endswith(".acb") for bundle in listed_bundles)
     if has_audio:
         state.load_cues()
 
-    if args.cache:
-        listed_bundles = determine_sha1_cache_skip(args.cache, listed_bundles, state)
+    try:
+        skip_cache = dbm.sqlite3.open(args.cache, "c") if args.cache else nullcontext()  # noqa: SIM115, entered below
+    except sqlite3.DatabaseError:
+        logger.error(
+            f"{args.cache} is not a skip cache, delete it or point --cache at a new file"
+        )
+        sys.exit(1)
 
-    # Populate source caches before copying state to worker processes.
-    ss.warm()
+    with skip_cache as cache:
+        if cache is not None:
+            entries = game.catalog.entries
+            listed_bundles = {
+                b for b in listed_bundles if cache.get(b.encode()) != entries[b].sha1.encode()
+            }
+
+        ok_count, fail_count = run_pools(args, state, listed_bundles, cache)
+
+    # Rebuild from bank sidecars even when the skip cache skips every bank
+    audio_dir = os.path.join(args.output, AUDIO_DIR)
+    variants = {}
+    if has_audio:
+        variants = write_aggregate(audio_dir)
+    elif args.write_settings:
+        variants = collect_variants(audio_dir)
+
+    if args.write_settings:
+        settings = {
+            "server": game.region,
+            "version": "{}.{}.{}".format(*game.version),
+            "ambiguous_images": sorted(
+                make_image_reference(stem) for stem in state.ambiguous_images
+            ),
+            "audio_variants": {
+                f"{AUDIO_DIR}/{sheet}/{cue}": suffixes
+                for sheet, cues in sorted(variants.items())
+                for cue, suffixes in sorted(cues.items())
+            },
+        }
+        write_bytes(
+            os.path.join(args.output, "settings.json"), json.dumps(settings).encode()
+        )
+
+    report_results(ok_count, fail_count)
+
+    if fail_count and args.fail_on_error:
+        sys.exit(1)
+
+
+def run_pools(
+    args: ExtractCommand,
+    state: State,
+    listed_bundles: set[str],
+    cache: MutableMapping[bytes, bytes] | None,
+) -> tuple[int, int]:
+    # Keeps collections in the workers off the heap they share with this process
+    gc.collect()
+    gc.freeze()
 
     # Downloads leave workers idle, so default to twice the CPU count.
     workers = args.workers or ((os.cpu_count() or 1) * 2)
@@ -300,19 +347,32 @@ def extract_cmd(args: ExtractCommand):
     fail_count = 0
     ok_count = 0
 
-    non_video_bundles = [
-        bundle for bundle in listed_bundles if not bundle.endswith(".usm")
-    ]
-    if len(non_video_bundles) > 0:
-        logger.info(f"Processing {len(non_video_bundles)} non-video bundles")
-        batch_failed = execute_in_pool(
-            non_video_bundles,
-            state,
-            args.cache,
-            use_processes=True,
-            max_workers=workers,
+    # Largest first, so the slowest bundles don't end up as the tail of a batch
+    non_video_bundles = sorted(
+        (bundle for bundle in listed_bundles if not bundle.endswith(".usm")),
+        key=lambda bundle: state.game.catalog.entries[bundle].size,
+        reverse=True,
+    )
+    heavy_bundles = [b for b in non_video_bundles if is_heavy(b, state)]
+    light_bundles = [b for b in non_video_bundles if not is_heavy(b, state)]
+    for label, batch, batch_workers in (
+        ("heavy", heavy_bundles, max(1, workers // ENCODE_THREADS)),
+        ("remaining", light_bundles, workers),
+    ):
+        if len(batch) == 0:
+            continue
+        logger.info(
+            f"Processing {len(batch)} {label} bundles "
+            f"of {len(non_video_bundles)} non-video bundles"
         )
-        ok_count += len(non_video_bundles) - batch_failed
+        batch_failed = execute_in_pool(
+            batch,
+            state,
+            cache,
+            use_processes=True,
+            max_workers=batch_workers,
+        )
+        ok_count += len(batch) - batch_failed
         fail_count += batch_failed
 
     video_bundles = [bundle for bundle in listed_bundles if bundle.endswith(".usm")]
@@ -325,43 +385,11 @@ def extract_cmd(args: ExtractCommand):
         batch_failed = execute_in_pool(
             video_bundles,
             state,
-            args.cache,
+            cache,
             use_processes=False,
             max_workers=5,
-            checkpoint_step=1,
         )
         ok_count += len(video_bundles) - batch_failed
         fail_count += batch_failed
 
-    # Rebuild from bank sidecars even when the sha1 cache skips every bank.
-    audio_dir = os.path.join(args.output, AUDIO_DIR)
-    variants = {}
-    if has_audio:
-        variants = write_aggregate(audio_dir)
-    elif args.write_settings:
-        variants = collect_variants(audio_dir)
-
-    if args.write_settings:
-        version = ss.version()
-        assert version is not None
-        with open(os.path.join(args.output, "settings.json"), "w") as f:
-            json.dump(
-                {
-                    "server": args.preset,
-                    "version": "{}.{}.{}".format(*version[:3]),
-                    "ambiguous_images": sorted(
-                        make_image_reference(stem) for stem in state.ambiguous_images
-                    ),
-                    "audio_variants": {
-                        f"{AUDIO_DIR}/{sheet}/{cue}": suffixes
-                        for sheet, cues in sorted(variants.items())
-                        for cue, suffixes in sorted(cues.items())
-                    },
-                },
-                f,
-            )
-
-    report_results(ok_count, fail_count)
-
-    if fail_count and args.fail_on_error:
-        sys.exit(1)
+    return ok_count, fail_count

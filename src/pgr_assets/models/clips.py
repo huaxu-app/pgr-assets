@@ -167,14 +167,13 @@ def read_clips(
         if source.path in seen:
             continue
         seen.add(source.path)
-        if source.bundle not in env:
-            logger.warning(
-                f"{target}: {source.bundle} is in no source, {source.path} skipped"
-            )
+        bundle = env.bundle_of(source.path, source.bundle)
+        if bundle not in env:
+            logger.warning(f"{target}: {bundle} is in no source, {source.path} skipped")
             continue
         try:
-            env.require(source.bundle)
-            obj = env.find_object(source.bundle, source.path)
+            env.require(bundle)
+            obj = env.find_object(bundle, source.path)
             if source.kind is SourceKind.CONTROLLER:
                 builder.read_controller_source(source.path, obj)
             else:

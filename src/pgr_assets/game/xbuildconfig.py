@@ -5,10 +5,14 @@ from io import BytesIO
 
 import UnityPy
 
+from .errors import SourceIndexError
+
+MAX_STRING_LENGTH = 4096
+
 _KEY_RE = re.compile(r"^[A-Za-z0-9]{16}$")
 
 
-class XBuildConfigError(Exception):
+class XBuildConfigError(SourceIndexError):
     pass
 
 
@@ -19,6 +23,7 @@ class XBuildConfig:
     internal_version: str
     build_number: str
     key: str
+    build_model: str = ""
 
 
 def _read_int(buf: BytesIO) -> int:
@@ -42,6 +47,36 @@ def _read_aligned_string(buf: BytesIO) -> str:
     return data.decode("utf-8")
 
 
+def _read_field(buf: BytesIO) -> int | str:
+    """
+    Tries to read a field from the config. Returning either the string or an int if that fails.
+    """
+    value = _read_int(buf)
+    after_int = buf.tell()
+    if 0 < value <= MAX_STRING_LENGTH:
+        body = buf.read(value)
+        if len(body) == value and body.isascii() and body.decode().isprintable():
+            buf.read((-value) & 3)  # 4-byte alignment padding
+            return body.decode()
+
+    buf.seek(after_int)
+    return value
+
+
+def _read_model_and_key(buf: BytesIO) -> tuple[str, str]:
+    """
+    Walk the buffer to find the key field so we cannot be fucked over by them moving it again.
+    """
+    strings: list[str] = []
+    while True:
+        field = _read_field(buf)
+        if isinstance(field, str):
+            if _KEY_RE.match(field):
+                return (strings[0] if strings else ""), field
+
+            strings.append(field)
+
+
 def parse_xbuildconfig(raw: bytes) -> XBuildConfig:
     """Extract the per-build patch-CDN key from the XBuildConfig MonoBehaviour.
 
@@ -63,11 +98,7 @@ def parse_xbuildconfig(raw: bytes) -> XBuildConfig:
     _read_int(buf)  # unknown int (0)
     internal_version = _read_aligned_string(buf)
     build_number = _read_aligned_string(buf)
-    _read_int(buf)  # unknown int (4)
-    key = _read_aligned_string(buf)
-
-    if not _KEY_RE.match(key):
-        raise XBuildConfigError(f"implausible patch key {key!r}")
+    build_model, key = _read_model_and_key(buf)
 
     return XBuildConfig(
         bundle_id=bundle_id,
@@ -75,6 +106,7 @@ def parse_xbuildconfig(raw: bytes) -> XBuildConfig:
         internal_version=internal_version,
         build_number=build_number,
         key=key,
+        build_model=build_model,
     )
 
 
@@ -88,10 +120,3 @@ def extract_build_config(resources_assets: bytes) -> XBuildConfig:
     except StopIteration:
         raise XBuildConfigError("XBuildConfig object not found in resources.assets")
     return parse_xbuildconfig(obj.get_raw_data())
-
-
-def extract_build_key(resources_assets: bytes) -> str:
-    """
-    Load resources.assets, locate XBuildConfig, return its patch-CDN key.
-    """
-    return extract_build_config(resources_assets).key

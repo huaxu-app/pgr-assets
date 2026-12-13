@@ -1,28 +1,17 @@
-import hashlib
 import io
 import logging
 import os
 import re
-import tempfile
+from contextlib import suppress
 from typing import BinaryIO
 
-from pgr_assets.sources import BlobDownloadError, SourceSet
+from pgr_assets.disk import write_bytes
+from pgr_assets.game import BlobNotFoundException, Game, unwrap_bundle
 
 logger = logging.getLogger("pgr-assets")
 
 SHA1_LEN = 40
 SHA1_HEX = re.compile(rf"[0-9a-f]{{{SHA1_LEN}}}")
-
-
-def write_bytes(path: str, payload: bytes) -> None:
-    fd, tmp = tempfile.mkstemp(dir=os.path.dirname(path) or ".", prefix=".tmp-")
-    try:
-        with os.fdopen(fd, "wb") as handle:
-            handle.write(payload)
-        os.replace(tmp, path)
-    except BaseException:
-        os.unlink(tmp)
-        raise
 
 
 def _evict_stale(path: str) -> None:
@@ -36,11 +25,12 @@ def _evict_stale(path: str) -> None:
             continue
         if SHA1_HEX.fullmatch(entry.name[len(stem) + 1 :]):
             logger.debug(f"Evicting stale cache entry {entry.name}")
-            os.remove(entry.path)
+            # A prefetch thread can land the same bundle at the same moment
+            with suppress(FileNotFoundError):
+                os.remove(entry.path)
 
 
 def _write(path: str, data: bytes) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
     write_bytes(path, data)
     _evict_stale(path)
 
@@ -49,34 +39,23 @@ class BundleStore:
     """
     Content-addressed disk cache of bundle bytes.
 
-    The index sha1 is the hash of what `find_bundle` returns, so it names the
+    The catalog sha1 is the hash of what `Game.fetch` returns, so it names the
     cache entry directly and a patched bundle lands on a new path instead of
-    invalidating an old one. The old copies get swept up after.
+    invalidating an old one. The old copies get swept up after
     """
 
-    def __init__(self, sources: SourceSet, cache_dir: str):
-        self.sources = sources
+    def __init__(self, game: Game, cache_dir: str):
+        self.game = game
         self.cache_dir = cache_dir
 
     def _entry(self, bundle: str) -> str | None:
         """
-        Cache path of the bundle, None when the index carries no sha1 for it.
+        Cache path of the bundle, None when the catalog does not list it
         """
-        sha1 = self.sources.bundle_sha1(bundle)
-        if sha1 is None:
+        entry = self.game.catalog.entries.get(bundle)
+        if entry is None:
             return None
-        return os.path.join(self.cache_dir, f"{bundle}.{sha1}")
-
-    def _fetch(self, bundle: str) -> bytes:
-        data = self.sources.find_bundle(bundle)
-        sha1 = self.sources.bundle_sha1(bundle)
-        if sha1 is not None:
-            actual = hashlib.sha1(data).hexdigest()
-            if actual != sha1:
-                raise BlobDownloadError(
-                    f"Bundle {bundle} hashed {actual}, index says {sha1}"
-                )
-        return data
+        return os.path.join(self.cache_dir, f"{bundle}.{entry.sha1}")
 
     def size(self, bundle: str) -> int:
         """
@@ -96,12 +75,13 @@ class BundleStore:
         """
         path = self._entry(bundle)
         if path is not None and not os.path.exists(path):
-            _write(path, self._fetch(bundle))
+            _write(path, self.game.fetch(bundle))
 
     def open(self, bundle: str) -> BinaryIO:
         path = self._entry(bundle)
         if path is None:
-            return io.BytesIO(self._fetch(bundle))
+            raise BlobNotFoundException(f"{bundle} is not in this build")
+
         self.ensure(bundle)
         with open(path, "rb") as f:
-            return io.BytesIO(f.read())
+            return io.BytesIO(unwrap_bundle(f.read()))

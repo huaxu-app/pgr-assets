@@ -1,6 +1,7 @@
 import json
 import os
-import tempfile
+
+from pgr_assets.disk import write_bytes
 
 SIDECAR = ".variants.json"
 AGGREGATE = "variants.json"
@@ -9,12 +10,7 @@ Variants = dict[str, dict[str, list[str]]]
 
 
 def _write_json(path: str, data: dict) -> None:
-    # Replace only after closing a complete file so interrupted writes preserve it.
-    with tempfile.TemporaryDirectory(dir=os.path.dirname(path)) as dirname:
-        temporary = os.path.join(dirname, "variants.json")
-        with open(temporary, "w") as handle:
-            json.dump(data, handle, sort_keys=True)
-        os.replace(temporary, path)
+    write_bytes(path, json.dumps(data, sort_keys=True).encode())
 
 
 def write_bank_variants(dirname: str, variants: dict[str, list[str]]) -> None:

@@ -34,6 +34,7 @@ logger = logging.getLogger("pgr-assets")
 
 COMPRESS_QUALITY = {"off": 0, "low": 5, "high": 11}
 COMPRESS_WORKERS = 4
+PREFETCH_WORKERS = 8
 
 
 def _write_target(model: Model, publisher: Publisher, entry: ModelEntry) -> None:
@@ -60,7 +61,7 @@ class Export[E: ModelEntry]:
 
     def build(self, entry: E) -> None:
         env = self.tools.env
-        bundle = f"{entry.model_path}.ab"
+        bundle = env.bundle_of(entry.model_path, f"{entry.model_path}.ab")
         if bundle not in env:
             logger.warning(f"{entry.id}: no prefab bundle in catalog")
             return
@@ -70,8 +71,8 @@ class Export[E: ModelEntry]:
         _recover(directory, old)
         shutil.rmtree(staging, ignore_errors=True)
         try:
-            marker = None if self.force else self.cache.fresh(directory)
-            if marker is not None and marker.textures == self.tools.textures.name:
+            marker = self._reusable(directory)
+            if marker is not None:
                 self._resync_cached(entry, directory, marker)
                 return
 
@@ -96,6 +97,28 @@ class Export[E: ModelEntry]:
             logger.info(f"  -> {directory}")
         except Exception:  # one bad target must not end the run
             logger.exception(f"{entry.id}: failed, nothing swapped in")
+
+    def expected_bundles(self, entry: E) -> list[str]:
+        """
+        The bundles a build of this target should read, going by its last build,
+        empty when the target will not build
+        """
+        directory = resolve_target_dir(self.output, entry.model_path)
+        if self._reusable(directory) is not None:
+            return []
+        env = self.tools.env
+        bundles = [env.bundle_of(entry.model_path, f"{entry.model_path}.ab")]
+        try:
+            bundles += Marker.read(directory).bundles
+        except (OSError, ValueError, KeyError):
+            pass  # never built, the prefab is all that is known
+        return [bundle for bundle in bundles if bundle in env]
+
+    def _reusable(self, directory: str) -> Marker | None:
+        marker = None if self.force else self.cache.fresh(directory)
+        if marker is not None and marker.textures == self.tools.textures.name:
+            return marker
+        return None
 
     def _resync_cached(self, entry: ModelEntry, directory: str, marker: Marker) -> None:
         if marker.quality != self.quality:
@@ -179,10 +202,18 @@ def export_models[E: ModelEntry](
             force=force,
             pool=pool,
             # Every table read so far feeds every target, so it is part of each key.
-            cache=BuildCache(env.sources, env.touched),
+            cache=BuildCache(env.game.catalog, env.touched),
             run=run,
         )
-        for entry in entries:
-            export.build(entry)
-            cubemaps.write()
+        # Queued in build order, so downloads stay ahead of the targets reading them
+        planned = dict.fromkeys(b for e in entries for b in export.expected_bundles(e))
+        prefetch = ThreadPoolExecutor(PREFETCH_WORKERS, thread_name_prefix="prefetch")
+        try:
+            for bundle in planned:
+                prefetch.submit(env.prefetch, bundle)
+            for entry in entries:
+                export.build(entry)
+                cubemaps.write()
+        finally:
+            prefetch.shutdown(cancel_futures=True)
         _prune_cubemaps(output, cubemaps)

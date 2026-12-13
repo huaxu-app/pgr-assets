@@ -16,7 +16,7 @@ uvx pgr-assets
 - `extract` — download, decrypt, extract and convert images/audio/video/text.
 - `spines` — reconstruct Spine2D rigs (atlas + skeleton + textures) from the game's spine bundles.
 
-`extract` and `bundles` pick what to process with selection flags: `--all`, `--all-temp` (text), `--all-images`, `--all-audio`, `--all-video`, or explicit bundle names (discover them with `list`).
+`extract` and `bundles` pick what to process with selection flags: `--all`, `--all-temp` (text), `--all-images`, `--all-audio`, `--all-video`, explicit bundle names (discover them with `list`), or partial paths/folders.
 
 ## Common usages
 
@@ -24,7 +24,7 @@ uvx pgr-assets
 # List every asset (defaults to the global server)
 pgr-assets list
 
-# Switch servers with --preset: global, korea, japan, taiwan, china, china-beta
+# Switch servers with --preset: global, korea, japan, taiwan, china
 pgr-assets list --preset korea
 
 # Search the manifest: prints only bundles matching ALL given terms case-insensitively
@@ -33,11 +33,14 @@ pgr-assets list spine lucia
 # Extract every image bundle into ./out
 pgr-assets extract --preset global --all-images --output ./out
 
-# Extract specific bundles by name (discover them with `list` above)
-pgr-assets extract --preset global assets/product/ui/spine/lucia/lucia.ab --output ./out
+# Extract one dir containing images
+pgr-assets extract --preset global assets/product/texture/image/rolestory --output ./out
 
-# Re-run after a game update, the sha1 cache skips unchanged bundles
-pgr-assets extract --preset global --all --output ./out --cache ./out/.sha1cache.json
+# Extract specific bundles by name (discover them with `list` above)
+pgr-assets extract --preset global assets/temp/bytes/client/achievement.ab --output ./out
+
+# Re-run after a game update, the skip cache skips unchanged bundles
+pgr-assets extract --preset global --all --output ./out --cache ./out/.skip.db
 
 # More verbose logging
 pgr-assets extract --preset global --all-audio --output ./out --log-level debug
@@ -55,6 +58,13 @@ pgr-assets extract --preset global --all-audio --output ./out --log-level debug
 - **Video** → `video/<name>.mp4` with each language as a tagged audio track; `--hls` additionally emits an HLS master playlist + segments.
 
 `--write-settings` drops a `settings.json` (server + version) in the output directory.
+
+## Bundle names on 4.9+
+
+From 4.9.0 onwards, PGR names files after the hash of their bundle's name, 
+and tries to pack multiple (image) assets into the same bundle.
+We try to recover the bundle names, so the underlying logic shouldn't break,
+but you cannot directly address an image by appending .ab anymore.
 
 ## Requirements
 
@@ -75,8 +85,6 @@ $ winget install --id=Gyan.FFmpeg  -e
 
 Alternatively, follow the [official download instructions](https://ffmpeg.org/download.html) for your platform.
 
-The `china-beta` server additionally requires a `PATCH_SIGN_KEY` environment variable.
-
 ## Considerations
 
 ### Why?
@@ -90,7 +98,7 @@ While there are similar tools (like [CNStudio](https://github.com/Razmoth/CNStud
 - It is aware of the file storage methods that PGR uses and properly extracts and decrypts
   the flavors of audio and video
 - It converts assets into more web-friendly formats on the fly
-- It can do partial updates (by relying on the sha1 cache)
+- It can do partial updates (by relying on the skip cache)
 
 All of these things made this worthwhile enough to invest in this custom tooling. 
 

@@ -12,7 +12,7 @@ from UnityPy.environment import simplify_name
 from UnityPy.files import BundleFile, SerializedFile
 
 from pgr_assets.cabmap import CabMap
-from pgr_assets.sources import SourceSet
+from pgr_assets.game import Game, SourceError
 from pgr_assets.store import BundleStore
 
 logger = logging.getLogger("pgr-assets")
@@ -101,6 +101,16 @@ class LazyEnv(UnityPy.Environment):
         self._queue_deps(fresh)
         self._trim(protect=frozenset(b.lower() for b in bundles))
 
+    def prefetch(self, bundle: str) -> None:
+        """
+        Fill the disk cache only, so any thread may call this. A failure is left
+        for `require` to retry and report
+        """
+        try:
+            self._store.ensure(bundle.lower())
+        except (SourceError, OSError) as error:
+            logger.debug(f"{bundle}: prefetch failed, {error!r}")
+
     @contextmanager
     def pin(self, *bundles: str) -> Iterator[None]:
         """
@@ -132,8 +142,14 @@ class LazyEnv(UnityPy.Environment):
         return frozenset(self._catalog)
 
     @property
-    def sources(self) -> SourceSet:
-        return self._store.sources
+    def game(self) -> Game:
+        return self._store.game
+
+    def bundle_of(self, path: str, default: str) -> str:
+        """
+        The bundle holding an asset, `default` when the catalog does not know it
+        """
+        return self.game.catalog.find_owner(path) or default
 
     def find_object(
         self, bundle: str, path: str, kind: ClassIDType | None = None

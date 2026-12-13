@@ -9,6 +9,7 @@ import lameenc
 import numpy as np
 
 from pgr_assets.audio.plan import CuePlan, Layer
+from pgr_assets.disk import write_bytes, write_link
 
 logger = logging.getLogger("audio.render")
 
@@ -138,20 +139,6 @@ class Renderer:
         return write_wav(pcm), scale
 
 
-def _write(path: str, data: bytes) -> None:
-    # Replace old links before writing to avoid overwriting their targets.
-    if os.path.islink(path):
-        os.remove(path)
-    with open(path, "wb") as handle:
-        handle.write(data)
-
-
-def _link(path: str, target: str) -> None:
-    if os.path.lexists(path):
-        os.remove(path)
-    os.symlink(target, path)
-
-
 def write_cue(
     renderer: Renderer, dirname: str, name: str, plan: CuePlan, fmt: AudioFormat
 ) -> list[str]:
@@ -172,13 +159,13 @@ def write_cue(
         delay = min(layer.delay_ms for layer in rendition.layers)
         if delay > 0:
             logger.debug(f"{stem}: starts {delay} ms in")
-        _write(os.path.join(dirname, stem + fmt.extension), fmt.encode(wav))
+        write_bytes(os.path.join(dirname, stem + fmt.extension), fmt.encode(wav))
         written.add(rendition.suffix)
     for suffix, target in plan.links.items():
         if target not in written:
             logger.warning(f"{name}{target} was not written, no link for it")
             continue
-        _link(
+        write_link(
             os.path.join(dirname, name + suffix + fmt.extension),
             name + target + fmt.extension,
         )

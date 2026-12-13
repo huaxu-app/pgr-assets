@@ -43,13 +43,15 @@ def list_prefabs(env: LazyEnv, bundle: str) -> list[str]:
 def spines_cmd(args: SpinesCommand) -> None:
     owners: dict[str, str] = {}
 
-    with open_lazy_env(args) as (resolved, env):
-        major, minor = resolved.version[:2]
+    with open_lazy_env(args) as env:
+        game = env.game
+        major, minor = game.version[:2]
         login_name = f"{LOGIN_PREFAB}/{major}-{minor}"
+        login_path = f"{SPINE_PREFAB_PREFIX}{LOGIN_PREFAB}.prefab"
         bundles = (
-            [LOGIN_BUNDLE]
+            [env.bundle_of(login_path, LOGIN_BUNDLE)]
             if args.only_login
-            else sorted(b for b in env.catalog if b.startswith(SPINE_BUNDLE_PREFIX))
+            else sorted(game.catalog.find_owners(SPINE_BUNDLE_PREFIX, ".prefab"))
         )
 
         for bundle in tqdm(bundles):

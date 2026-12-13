@@ -1,25 +1,20 @@
 import unittest
 from typing import cast
+from unittest import mock
 
 from pgr_assets.commands import bundles as bundles_mod
 from pgr_assets.commands import extract as extract_mod
 from pgr_assets.commands import models as models_mod
 from pgr_assets.commands.helpers import (
     BundleCommandArgs,
-    build_source_set,
     selected_bundles,
 )
 from pgr_assets.commands.root import Args
-from pgr_assets.sources.sourceset import SourceSet
+from pgr_assets.game import Catalog, Entry
 
 
-class FakeSourceSet(SourceSet):
-    def __init__(self, bundles):
-        super().__init__()
-        self._bundles = set(bundles)
-
-    def list_all_bundles(self):
-        return self._bundles
+def make_catalog(names: set[str], owners: dict[str, str] | None = None) -> Catalog:
+    return Catalog({n: Entry(n, "0" * 40, 1) for n in names}, owners or {})
 
 
 def _parse(argv) -> BundleCommandArgs:
@@ -40,8 +35,8 @@ class DispatchContractTest(unittest.TestCase):
         # The dispatch target is bundles_cmd, and selection must run on `args`.
         # `func` is injected by Tap's set_defaults, so it's read dynamically.
         self.assertIs(args.func, bundles_mod.bundles_cmd)
-        ss = FakeSourceSet({"foo.ab", "bar.acb"})
-        self.assertEqual({"foo.ab"}, selected_bundles(args, ss))
+        catalog = make_catalog({"foo.ab", "bar.acb"})
+        self.assertEqual({"foo.ab"}, selected_bundles(args, catalog))
 
     def test_models_dispatch_flattens_its_own_attributes(self):
         args = _parse(
@@ -51,13 +46,21 @@ class DispatchContractTest(unittest.TestCase):
         self.assertEqual(["r1lifu"], args.filters)
         self.assertEqual("characters", args.scope)
 
+    def test_models_default_scope_runs_every_kind(self):
+        args = _parse(["models", "--preset", "global", "e3gymnastic"])
+        with mock.patch.object(models_mod, "_run_scope") as run:
+            args.func(args)
+        self.assertEqual(
+            ["models", "weapons", "dorm"], [c.args[1] for c in run.call_args_list]
+        )
+
     def test_extract_dispatch_resolves_selection(self):
         args = _parse(["extract", "--preset", "global", "--output", "/tmp/o"])
         self.assertIs(args.func, extract_mod.extract_cmd)
-        ss = FakeSourceSet({"a.acb", "b.ab", "c.usm"})
+        catalog = make_catalog({"a.acb", "b.ab", "c.usm"})
         # --all-audio selects only the .acb bundle.
         args.all_audio = True
-        self.assertEqual({"a.acb"}, selected_bundles(args, ss))
+        self.assertEqual({"a.acb"}, selected_bundles(args, catalog))
 
 
 class SelectedBundlesFilterTest(unittest.TestCase):
@@ -65,23 +68,23 @@ class SelectedBundlesFilterTest(unittest.TestCase):
         return _parse(["bundles", "--output", "/tmp/o", *extra])
 
     def test_explicit_names_passed_through(self):
-        ss = FakeSourceSet(set())
+        catalog = make_catalog({"x.ab", "y.acb", "z.ab"})
         self.assertEqual(
-            {"x.ab", "y.acb"}, selected_bundles(self._args(["x.ab", "y.acb"]), ss)
+            {"x.ab", "y.acb"}, selected_bundles(self._args(["x.ab", "y.acb"]), catalog)
         )
 
     def test_all_audio_filters_acb(self):
-        ss = FakeSourceSet({"a.acb", "b.ab", "c.usm"})
-        self.assertEqual({"a.acb"}, selected_bundles(self._args(["--all-audio"]), ss))
+        catalog = make_catalog({"a.acb", "b.ab", "c.usm"})
+        self.assertEqual({"a.acb"}, selected_bundles(self._args(["--all-audio"]), catalog))
 
     def test_all_video_filters_usm(self):
-        ss = FakeSourceSet({"a.acb", "b.ab", "c.usm"})
-        self.assertEqual({"c.usm"}, selected_bundles(self._args(["--all-video"]), ss))
+        catalog = make_catalog({"a.acb", "b.ab", "c.usm"})
+        self.assertEqual({"c.usm"}, selected_bundles(self._args(["--all-video"]), catalog))
 
     def test_all_selects_everything(self):
         everything = {"a.acb", "b.ab", "c.usm"}
-        ss = FakeSourceSet(everything)
-        self.assertEqual(everything, selected_bundles(self._args(["--all"]), ss))
+        catalog = make_catalog(everything)
+        self.assertEqual(everything, selected_bundles(self._args(["--all"]), catalog))
 
 
 class LogLevelPositionTest(unittest.TestCase):
@@ -116,49 +119,15 @@ class LogLevelPositionTest(unittest.TestCase):
             self.assertEqual("warning", self._level(cmd))
 
 
-class LocalSourceFlagsTest(unittest.TestCase):
+class LocalClientFlagsTest(unittest.TestCase):
     """
-    The local primary is flattened onto the top-level Args like every other
-    subcommand attribute, and its flag pairing is validated before any source
-    is constructed, so these cases never touch the network or the disk.
+    The local client flags are flattened onto the top-level Args like every other
+    subcommand attribute
     """
 
     def test_flags_flatten_onto_args(self):
-        args = _parse(
-            [
-                "bundles",
-                "--primary",
-                "local",
-                "--game-dir",
-                "/games/pgr",
-                "--output",
-                "/tmp/o",
-            ]
-        )
-        self.assertEqual("local", args.primary)
+        args = _parse(["bundles", "--game-dir", "/games/pgr", "--output", "/tmp/o"])
         self.assertEqual("/games/pgr", args.game_dir)
-
-    def test_local_without_game_dir_is_rejected(self):
-        args = _parse(["bundles", "--primary", "local", "--output", "/tmp/o"])
-        with self.assertRaises(ValueError) as caught:
-            build_source_set(args)
-        self.assertIn("--game-dir", str(caught.exception))
-
-    def test_game_dir_without_local_primary_is_rejected(self):
-        args = _parse(
-            [
-                "bundles",
-                "--preset",
-                "global",
-                "--game-dir",
-                "/games/pgr",
-                "--output",
-                "/tmp/o",
-            ]
-        )
-        with self.assertRaises(ValueError) as caught:
-            build_source_set(args)
-        self.assertIn("--primary local", str(caught.exception))
 
 
 if __name__ == "__main__":

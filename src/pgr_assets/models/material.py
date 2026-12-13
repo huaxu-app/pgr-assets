@@ -3,7 +3,7 @@ from dataclasses import dataclass, field, replace
 from typing import Any
 
 from pgr_assets.models.emission import FLOW_SLOT, EmissionFlow
-from pgr_assets.models.format import Family
+from pgr_assets.models.format import Family, WobbleWaterRow
 from pgr_assets.models.library import CubemapLibrary
 from pgr_assets.models.mesh import Uv3Layout
 from pgr_assets.models.render import Render, resolve_render
@@ -27,6 +27,7 @@ FAMILIES: dict[str, Family] = {
     "XCharacter/Character": "character",
     "XCharacter/EffectCharacter": "effectCharacter",
     "XCharacter/Character_UnderWater": "underwater",
+    "XCharacter/CharacterWobbleWater": "wobbleWater",
     "XCharacter/Outline": "outline",
     "XCharacter/CharacterSparkle": "sparkle",
     "XTransparentBloomModify": "bloom",
@@ -104,6 +105,7 @@ class Surface:
     cubemap: str | None = None
     custom_render_queue: int = -1
     emission_flow: EmissionFlow | None = None
+    wobble_water: WobbleWaterRow | None = None
     state: State = field(default_factory=dict)
 
     @property
@@ -160,6 +162,7 @@ def read_materials(
     cubemaps: CubemapLibrary,
     where: str,
     flow: EmissionFlow | None = None,
+    wobble: WobbleWaterRow | None = None,
 ) -> MaterialSet | None:
     """
     Read every material on a renderer and select the one that gets emitted.
@@ -187,6 +190,8 @@ def read_materials(
     passes = [_finish_set(s, [], where) for s in surfaces if s is not main]
     if flow is not None:
         main = bind_emission_flow(main, flow)
+    if wobble is not None and main.family == "wobbleWater":
+        main = replace(main, wobble_water=wobble)
     return _finish_set(main, passes, where)
 
 
@@ -227,6 +232,8 @@ def resolve_uv3_layout(materials: MaterialSet) -> Uv3Layout:
 def _finish_set(main: Surface, passes: list[MaterialSet], where: str) -> MaterialSet:
     if main.base_shader and main.family is None:
         logger.warning(f"{where}: unknown base shader {main.base_shader}")
+    if main.family == "wobbleWater" and main.wobble_water is None:
+        logger.warning(f"{where}: liquid material without its controller")
     if main.dqs:
         logger.debug(f"{where}: dual quaternion skinning, emitted as linear blend")
     return MaterialSet(main, resolve_render(main), passes)

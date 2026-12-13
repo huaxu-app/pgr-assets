@@ -5,31 +5,27 @@ import sys
 
 from tqdm import tqdm
 
-from pgr_assets.sources import SourceSet
-from pgr_assets.sources.sourceset import BlobNotFoundException
+from pgr_assets.disk import write_bytes
+from pgr_assets.game import BlobNotFoundException, Game
 
-from .helpers import BundleCommandArgs, build_source_set, selected_bundles
+from .helpers import BundleCommandArgs, open_game_from_args, selected_bundles
 
 logger = logging.getLogger("pgr-assets")
 
 
 class State:
     output_dir: str
-    sources: SourceSet
+    game: Game
 
-    def __init__(self, sources: SourceSet, output_dir: str):
-        self.sources = sources
+    def __init__(self, game: Game, output_dir: str):
+        self.game = game
         self.output_dir = output_dir
 
 
 def process(bundle: str, state: State):
     try:
-        bundle_data = state.sources.find_bundle(bundle)
-        out_path = os.path.join(state.output_dir, bundle)
-        if not os.path.exists(os.path.dirname(out_path)):
-            os.makedirs(os.path.dirname(out_path))
-        with open(os.path.join(state.output_dir, bundle), "wb") as f:
-            f.write(bundle_data)
+        bundle_data = state.game.fetch(bundle)
+        write_bytes(os.path.join(state.output_dir, bundle), bundle_data)
         logger.debug(f"Downloaded {bundle}")
         return bundle
     except BlobNotFoundException as e:
@@ -59,20 +55,15 @@ class BundlesCommand(BundleCommandArgs):
 
 
 def bundles_cmd(args: BundlesCommand):
-    ss = build_source_set(args).sources
-
-    state = State(ss, args.output)
+    game = open_game_from_args(args)
+    state = State(game, args.output)
 
     # determine all tasks based on flags, use set because we don't want duplicates
-    listed_bundles = selected_bundles(args, ss)
+    listed_bundles = selected_bundles(args, game.catalog)
 
     if len(listed_bundles) == 0:
         logger.error("No bundles specified")
         sys.exit(1)
-
-    # Populate the index/resource maps once on the main thread so download threads
-    # only read the shared caches instead of racing to rebuild them.
-    ss.warm()
 
     non_video_bundles = [
         bundle for bundle in listed_bundles if not bundle.endswith(".usm")

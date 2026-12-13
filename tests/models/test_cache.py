@@ -2,16 +2,13 @@ import os
 import tempfile
 import unittest
 
+from pgr_assets.game import Catalog, Entry
 from pgr_assets.models.cache import BuildCache, build_key
 from pgr_assets.models.format import BUILD_FILE
 
 
-class _Sources:
-    def __init__(self, sha1s: dict[str, str]) -> None:
-        self.sha1s = sha1s
-
-    def bundle_sha1(self, bundle: str) -> str | None:
-        return self.sha1s.get(bundle)
+def make_catalog(sha1s: dict[str, str]) -> Catalog:
+    return Catalog({n: Entry(n, sha1, 1) for n, sha1 in sha1s.items()}, {})
 
 
 class BuildKeyTest(unittest.TestCase):
@@ -28,12 +25,12 @@ class BuildCacheTest(unittest.TestCase):
     def setUp(self):
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
-        self.sources = _Sources({"a.ab": "1", "shared.ab": "s"})
-        self.cache = BuildCache(self.sources, frozenset(["shared.ab"]))  # type: ignore[arg-type]
+        self.catalog = make_catalog({"a.ab": "1", "shared.ab": "s"})
+        self.cache = BuildCache(self.catalog, frozenset(["shared.ab"]))
 
     def test_a_changed_shared_bundle_makes_the_target_stale(self):
         self.cache.write_marker(self.tmp.name, ["a.ab"], 0, [], "webp")
-        self.sources.sha1s["shared.ab"] = "changed"
+        self.catalog.entries["shared.ab"] = Entry("shared.ab", "changed", 1)
         self.assertIsNone(self.cache.fresh(self.tmp.name))
 
     def test_a_missing_or_broken_marker_is_not_fresh(self):

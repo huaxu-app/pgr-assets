@@ -156,6 +156,9 @@ class FakeEnv(LazyEnv):
         self._objects = objects
         self._catalog = set(bundles) if bundles is not None else {b for b, _ in objects}
 
+    def bundle_of(self, path, default):
+        return default
+
     def require(self, *bundles):
         pass
 

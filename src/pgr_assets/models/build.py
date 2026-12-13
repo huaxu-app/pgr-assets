@@ -19,6 +19,7 @@ from pgr_assets.models.emission import FLOW_SCRIPT, EmissionFlow, read_emission_
 from pgr_assets.models.events import SOUND_SCRIPT, SYNC_SCRIPT
 from pgr_assets.models.faces import FACE_SCRIPT, FACE_SLOT, read_faces
 from pgr_assets.models.files import Publisher
+from pgr_assets.models.format import WobbleWaterRow
 from pgr_assets.models.library import CubemapLibrary
 from pgr_assets.models.material import (
     ZONE_KEYWORDS,
@@ -48,6 +49,7 @@ from pgr_assets.models.springs import SPRING_SCRIPTS, read_springs
 from pgr_assets.models.tables import Tables
 from pgr_assets.models.texture import TextureEncoding, TextureSet
 from pgr_assets.models.webclip import ClipWriter
+from pgr_assets.models.wobble import WOBBLE_SCRIPT, read_wobble_water
 
 logger = logging.getLogger("pgr-assets")
 
@@ -56,6 +58,7 @@ WALKED_SCRIPTS = (
     TAG_SCRIPT,
     *SPRING_SCRIPTS,
     FLOW_SCRIPT,
+    WOBBLE_SCRIPT,
     *SHADOW_SCRIPTS,
     SOUND_SCRIPT,
     SYNC_SCRIPT,
@@ -79,12 +82,18 @@ def build_target[E: ModelEntry](
     tools: BuildTools, run: Run[E], entry: E, publisher: Publisher
 ) -> Model:
     env, cubemaps = tools.env, tools.cubemaps
-    bundle = f"{entry.model_path}.ab"
+    bundle = env.bundle_of(entry.model_path, f"{entry.model_path}.ab")
     env.require(bundle)
     prefab = Prefab.read(env, bundle, entry.model_path, WALKED_SCRIPTS)
     paths = resolve_transform_paths(prefab.nodes)
     textures = TextureSet(tools.textures)
-    parts = _read_parts(prefab, textures, cubemaps, read_emission_flow(prefab))
+    parts = _read_parts(
+        prefab,
+        textures,
+        cubemaps,
+        read_emission_flow(prefab),
+        read_wobble_water(prefab),
+    )
     alternates = read_alternates(prefab, parts, textures, cubemaps)
     _check_uvs(prefab, parts, alternates)
     parts = fill_streams(parts, alternates)
@@ -154,6 +163,7 @@ def _read_parts(
     textures: TextureSet,
     cubemaps: CubemapLibrary,
     flows: dict[int, EmissionFlow],
+    wobbles: dict[int, WobbleWaterRow],
 ) -> list[Part]:
     parts: list[Part] = []
     for renderer in prefab.renderers:
@@ -164,7 +174,12 @@ def _read_parts(
 
         try:
             materials = read_materials(
-                renderer.component, textures, cubemaps, name, flows.get(renderer.node)
+                renderer.component,
+                textures,
+                cubemaps,
+                name,
+                flows.get(renderer.node),
+                wobbles.get(renderer.node),
             )
             if materials is None:
                 continue

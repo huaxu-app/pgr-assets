@@ -69,6 +69,7 @@ Family = Literal[
     "character",
     "effectCharacter",
     "underwater",
+    "wobbleWater",
     "outline",
     "sparkle",
     "bloom",
@@ -424,6 +425,25 @@ class EmissionFlowRow(TypedDict):
     curve: Curve
 
 
+class WobbleWaterRow(TypedDict):
+    node: int
+    thigh: int
+    knee: int
+    ankle: int
+    fillAmount: float
+    thighLiftInfluence: float
+    kneeBendInfluence: float
+    centerLerpTimeScale: float
+    maxWobble: float
+    wobbleSpeed: float
+    recovery: float
+    wobblePeriod: float
+    wobbleUVOffsetScale: float
+    thighRotationInfluence: float
+    kneeRotationInfluence: float
+    ankleRotationInfluence: float
+
+
 class SurfaceRow(TypedDict):
     base: str
     keywords: list[str]
@@ -433,6 +453,7 @@ class SurfaceRow(TypedDict):
     vectors: dict[str, list[float]]
     cubemap: NotRequired[str]
     emissionFlow: NotRequired[EmissionFlowRow]
+    wobbleWater: NotRequired[WobbleWaterRow]
 
 
 class MaterialExtras(TypedDict):

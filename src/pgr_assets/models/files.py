@@ -8,7 +8,7 @@ from typing import Any
 
 import brotli
 
-from pgr_assets.store import write_bytes
+from pgr_assets.disk import write_bytes
 
 from .format import BROTLI_SUFFIX, MANIFEST_FILE, ManifestDoc
 

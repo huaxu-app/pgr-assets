@@ -3,7 +3,7 @@ import os
 
 import msgpack
 
-from pgr_assets.store import write_bytes
+from pgr_assets.disk import write_bytes
 
 logger = logging.getLogger("pgr-assets")
 

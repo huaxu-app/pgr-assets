@@ -9,6 +9,7 @@ import os
 import re
 from typing import Any
 
+from pgr_assets.disk import write_bytes
 from pgr_assets.models.cubemap import IMAGE_SUFFIX, Cubemap, read_cubemap
 from pgr_assets.models.files import publish_json, read_json
 from pgr_assets.models.format import (
@@ -19,7 +20,6 @@ from pgr_assets.models.format import (
     CubemapRow,
 )
 from pgr_assets.models.unity import read_pointer, resolve_asset_key
-from pgr_assets.store import write_bytes
 
 logger = logging.getLogger("pgr-assets")
 

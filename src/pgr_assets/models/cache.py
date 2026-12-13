@@ -5,9 +5,9 @@ import os
 from collections.abc import Iterable
 from dataclasses import dataclass, replace
 
+from pgr_assets.game import Catalog
 from pgr_assets.models.files import write_json
 from pgr_assets.models.format import BUILD_FILE, FORMAT_VERSION, MarkerDoc
-from pgr_assets.sources import SourceSet
 
 logger = logging.getLogger("pgr-assets")
 
@@ -44,13 +44,13 @@ class Marker:
 
 
 class BuildCache:
-    def __init__(self, sources: SourceSet, shared: frozenset[str]) -> None:
-        self._sources = sources
+    def __init__(self, catalog: Catalog, shared: frozenset[str]) -> None:
+        self._catalog = catalog
         self._shared = shared
 
     def fresh(self, directory: str) -> Marker | None:
         """
-        The directory's marker when its key still matches the sources, else None.
+        The directory's marker when its key still matches the catalog, else None
         """
         try:
             marker = Marker.read(directory)
@@ -78,7 +78,7 @@ class BuildCache:
         used = sorted(set(bundles) | self._shared)
         key = self._hash_key(used)
         if key is None:
-            missing = [b for b in used if self._sources.bundle_sha1(b) is None]
+            missing = [b for b in used if self._read_sha1(b) is None]
             raise LookupError(f"no sha1 for {missing}, marker not written")
         marker: MarkerDoc = {
             "key": key,
@@ -90,4 +90,8 @@ class BuildCache:
         write_json(os.path.join(directory, BUILD_FILE), marker)
 
     def _hash_key(self, bundles: Iterable[str]) -> str | None:
-        return build_key({b: self._sources.bundle_sha1(b) for b in bundles})
+        return build_key({b: self._read_sha1(b) for b in bundles})
+
+    def _read_sha1(self, bundle: str) -> str | None:
+        entry = self._catalog.entries.get(bundle)
+        return None if entry is None else entry.sha1

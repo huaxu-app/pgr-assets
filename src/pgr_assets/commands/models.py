@@ -2,7 +2,7 @@ import logging
 
 from pgr_assets.commands.helpers import BaseArgs, open_lazy_env
 from pgr_assets.models.export import COMPRESS_QUALITY, export_models
-from pgr_assets.models.scope import SCOPES
+from pgr_assets.models.scope import ALL_SCOPES, SCOPES
 from pgr_assets.models.tables import Tables
 from pgr_assets.models.texture import TEXTURE_ENCODINGS
 
@@ -49,9 +49,10 @@ class ModelsCommand(BaseArgs):
         )
         self.add_argument(
             "--scope",
-            choices=list(SCOPES),
+            choices=["all", *SCOPES],
             default="all",
-            help="all: every model.tab.bytes row."
+            help="all: models, weapons and dorm, one after the other."
+            " models: every model.tab.bytes row."
             " characters: only the rows a fashion reaches."
             " weapons: the equipmodel weapon prefabs."
             " dorm: the room chibis from dormcharacterstyle and uimodel",
@@ -60,10 +61,15 @@ class ModelsCommand(BaseArgs):
 
 
 def models_cmd(args: ModelsCommand) -> None:
-    scope = SCOPES[args.scope]
+    for name in ALL_SCOPES if args.scope == "all" else (args.scope,):
+        _run_scope(args, name)
 
-    with open_lazy_env(args) as (resolved, env):
-        tables = Tables(env, resolved.version)
+
+def _run_scope(args: ModelsCommand, name: str) -> None:
+    scope = SCOPES[name]
+
+    with open_lazy_env(args) as env:
+        tables = Tables(env, env.game.version)
         registry = scope.load_registry(tables)
         selected = registry.select(args.filters)
         if args.output is None:
@@ -86,4 +92,4 @@ def models_cmd(args: ModelsCommand) -> None:
         if 0 < len(registry.characters) < len(registry)
         else ""
     )
-    logger.info(f"{len(selected)} of {len(registry)} targets{reach}")
+    logger.info(f"{name}: {len(selected)} of {len(registry)} targets{reach}")

@@ -1,8 +1,11 @@
 import os
+from dataclasses import dataclass
 
-from requests import Session
+from requests import RequestException, Session
 from requests.adapters import HTTPAdapter
 from urllib3.util.retry import Retry
+
+from .errors import BlobDownloadError
 
 # (connect timeout, read timeout) in seconds. A dead CDN must not hang the run forever.
 _DEFAULT_TIMEOUT = (10, 60)
@@ -27,7 +30,8 @@ class _TimeoutHTTPAdapter(HTTPAdapter):
 
 
 def get_session() -> Session:
-    """Return a pooled, retrying requests.Session for the current process.
+    """
+    Return a pooled, retrying requests.Session for the current process.
 
     Connection pooling, retries and a default timeout are configured on the
     adapter, so callers can just use ``get_session().get(url)``.
@@ -61,3 +65,37 @@ def get_session() -> Session:
     _session = session
     _session_pid = pid
     return session
+
+
+def fetch_url(url: str) -> bytes:
+    resp = get_session().get(url)
+    if resp.status_code != 200:
+        raise BlobDownloadError(f"{url}: {resp.status_code}")
+
+    return resp.content
+
+
+@dataclass
+class Mirrors:
+    """
+    Hosts serving the same paths, tried from the last one that answered
+    """
+
+    hosts: tuple[str, ...]
+    _start: int = 0
+
+    def get(self, path: str) -> bytes:
+        failures = []
+        for offset in range(len(self.hosts)):
+            index = (self._start + offset) % len(self.hosts)
+            url = f"{self.hosts[index]}/{path}"
+            try:
+                data = fetch_url(url)
+            except (BlobDownloadError, RequestException) as error:
+                failures.append(str(error))
+                continue
+
+            self._start = index
+            return data
+
+        raise BlobDownloadError(", ".join(failures))

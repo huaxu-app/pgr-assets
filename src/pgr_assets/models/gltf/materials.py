@@ -138,6 +138,8 @@ class Shading:
             emitted["cubemap"] = surface.cubemap
         if surface.emission_flow is not None:
             emitted["emissionFlow"] = surface.emission_flow.as_dict()
+        if surface.wobble_water is not None:
+            emitted["wobbleWater"] = surface.wobble_water
         return emitted
 
     def _emit_bindings(

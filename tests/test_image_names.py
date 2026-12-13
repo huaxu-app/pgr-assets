@@ -28,6 +28,11 @@ class FindAmbiguousImagesTest(unittest.TestCase):
 
         self.assertEqual({CG: ".jpg"}, found)
 
+    def test_accepts_bare_asset_paths(self):
+        found = find_ambiguous_images([f"{CG}.jpg", f"{CG}.png", f"{BGSTORY}.jpg"])
+
+        self.assertEqual({CG: ".jpg"}, found)
+
     def test_ignores_non_texture_and_non_image_bundles(self):
         found = find_ambiguous_images(
             [

@@ -1,6 +1,4 @@
-import os
 import struct
-import tempfile
 import unittest
 from pathlib import Path
 from unittest import mock
@@ -183,24 +181,6 @@ class RewriteTextAssetTest(unittest.TestCase):
             )
         self.assertTrue(path.endswith("areastage.csv"))
         self.assertIn(b"Id", bytes(out))
-
-
-class WriteFileTest(unittest.TestCase):
-    def test_replaces_the_target_instead_of_truncating_it(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            dest = Path(tmpdir) / "dest"
-            dest.write_bytes(b"old")
-            sibling = Path(tmpdir) / "sibling"
-            os.link(dest, sibling)
-
-            bundle.write_file(str(dest), b"new")
-
-            self.assertEqual(b"new", dest.read_bytes())
-            # The dedup hardlink must keep the content it was linked against.
-            self.assertEqual(b"old", sibling.read_bytes())
-            self.assertEqual(
-                ["dest", "sibling"], sorted(p.name for p in Path(tmpdir).iterdir())
-            )
 
 
 class SaveImageThumbnailTest(unittest.TestCase):

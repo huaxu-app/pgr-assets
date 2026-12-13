@@ -1,5 +1,8 @@
+import io
 import logging
 import os
+import threading
+from concurrent.futures import ThreadPoolExecutor
 from typing import Any, cast
 
 import UnityPy
@@ -9,6 +12,7 @@ from UnityPy.enums import ClassIDType
 
 from pgr_assets.asset_paths import THUMBNAIL_FORCED_ASPECTS, THUMBNAIL_IMAGE_SIZES
 from pgr_assets.converters.binarytable.exceptions import BinaryTableError
+from pgr_assets.disk import write_bytes
 from pgr_assets.image_names import resolve_image_stems
 
 from .helpers import rewrite_text_asset
@@ -23,8 +27,10 @@ def extract_bundle(
     allow_binary_table_convert=False,
     ambiguous_images: dict[str, str] | None = None,
     webp: bool = True,
+    encode_threads: int = 1,
 ):
     ambiguous_images = ambiguous_images or {}
+    images: dict[str, Any] = {}
 
     for path, obj in env.container.items():
         dest = os.path.join(output_dir, *path.split("/"))
@@ -39,15 +45,11 @@ def extract_bundle(
                     for o in cast(Any, obj).assets_file.objects.values()
                     if o.type == ClassIDType.Font
                 )
-                write_file(dest, bytes(font.read().m_FontData))
+                write_bytes(dest, bytes(font.read().m_FontData))
                 logger.debug(f"Extracted font {path}")
             elif obj.type.name in ["Texture2D", "Sprite"]:
-                data = cast(Texture2D | Sprite, obj.read())
-                for stem in resolve_image_stems(path, ambiguous_images):
-                    save_image(
-                        data.image, os.path.join(output_dir, *stem.split("/")), webp
-                    )
-                logger.debug(f"Extracted {path}")
+                # A texture and its sprite can share a path, the last one wins
+                images[path] = obj
             elif obj.type.name == "TextAsset":
                 text = cast(TextAsset, obj.read())
                 dest, data = rewrite_text_asset(
@@ -58,7 +60,7 @@ def extract_bundle(
                 )
                 # path can change a bit
                 os.makedirs(os.path.dirname(dest), exist_ok=True)
-                write_file(dest, data)
+                write_bytes(dest, bytes(data))
                 logger.debug(f"Extracted {path}")
             # else:
             #     logger.warning(f"Unsupported type {obj.type.name} for {path}")
@@ -66,6 +68,43 @@ def extract_bundle(
             logger.warning(f"Skipping {path}: {e}")
         except Exception:
             logger.exception(f"Unexpected failure extracting {path}")
+
+    extract_images(images, output_dir, ambiguous_images, webp, encode_threads)
+
+
+def extract_images(
+    images: dict[str, Any],
+    output_dir: str,
+    ambiguous_images: dict[str, str],
+    webp: bool,
+    threads: int,
+):
+    """
+    Decode on this thread, since the objects of a bundle share a reader, and encode
+    on the others. The encoders release the GIL. Slots bound the decoded images
+    waiting for a thread
+    """
+    slots = threading.Semaphore(threads + 1)
+
+    def encode(image: Image.Image, path: str):
+        try:
+            for stem in resolve_image_stems(path, ambiguous_images):
+                save_image(image, os.path.join(output_dir, *stem.split("/")), webp)
+            logger.debug(f"Extracted {path}")
+        except Exception:
+            logger.exception(f"Unexpected failure extracting {path}")
+        finally:
+            slots.release()
+
+    with ThreadPoolExecutor(threads) as pool:
+        for path, obj in images.items():
+            try:
+                image = cast(Texture2D | Sprite, obj.read()).image
+            except Exception:
+                logger.exception(f"Unexpected failure extracting {path}")
+                continue
+            slots.acquire()
+            pool.submit(encode, image, path)
 
 
 def get_text_asset(
@@ -85,17 +124,10 @@ def get_text_asset(
     return data.decode("utf-8")
 
 
-def write_file(dest: str, data: bytes | bytearray):
-    tmp = f"{dest}.tmp"
-    with open(tmp, "wb") as f:
-        f.write(data)
-    os.replace(tmp, dest)
-
-
 def save_image_file(img: Image.Image, dest: str, **options):
-    tmp = f"{dest}.tmp"
-    img.save(tmp, format=os.path.splitext(dest)[1][1:], **options)
-    os.replace(tmp, dest)
+    buffer = io.BytesIO()
+    img.save(buffer, format=os.path.splitext(dest)[1][1:], **options)
+    write_bytes(dest, buffer.getvalue())
 
 
 def save_image(img: Image.Image, dest: str, webp: bool = True):

@@ -8,7 +8,7 @@ from typing import Any
 
 from PIL import Image
 
-from pgr_assets.store import write_bytes
+from pgr_assets.disk import write_bytes
 
 logger = logging.getLogger("spine-extractor")
 

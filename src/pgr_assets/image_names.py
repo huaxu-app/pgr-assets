@@ -15,15 +15,15 @@ def split_image_ext(path: str) -> tuple[str, str]:
     return stem, ext.lower()
 
 
-def find_ambiguous_images(bundles: Iterable[str]) -> dict[str, str]:
+def find_ambiguous_images(paths: Iterable[str]) -> dict[str, str]:
     claims: dict[str, set[str]] = {}
 
-    for bundle in bundles:
-        name = bundle.lower()
-        if not name.startswith(TEXTURE_BUNDLE_MARKER) or not name.endswith(".ab"):
+    for path in paths:
+        name = path.lower()
+        if not name.startswith(TEXTURE_BUNDLE_MARKER):
             continue
 
-        stem, ext = split_image_ext(name[: -len(".ab")])
+        stem, ext = split_image_ext(name.removesuffix(".ab"))
         if ext:
             claims.setdefault(stem, set()).add(ext)
 

@@ -39,8 +39,10 @@ class Scope[E: ModelEntry](Protocol):
 
 
 SCOPES: dict[str, Scope] = {
-    "all": CharacterScope(Reach.ALL),
+    "models": CharacterScope(Reach.ALL),
     "characters": CharacterScope(Reach.FASHION),
     "weapons": WeaponScope(),
     "dorm": DormScope(),
 }
+
+ALL_SCOPES = ("models", "weapons", "dorm")

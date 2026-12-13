@@ -1,71 +1,31 @@
 import argparse
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
-from dataclasses import dataclass
 from typing import Literal
 
-import UnityPy
 from tap import Tap
 
 from pgr_assets.asset_paths import TEMP_BUNDLE_MARKER, TEXTURE_BUNDLE_MARKER
+from pgr_assets.game import Catalog, Channel, Game, open_game
 from pgr_assets.lazyenv import LazyEnv
-from pgr_assets.sources import SourceError, SourceSet
 from pgr_assets.store import BundleStore
-from pgr_assets.versions import parse_version
-
-DECRYPTION_KEYS = [
-    ((3, 4, 0), "XxecodrPeGaka2e6"),
-    ((1, 22, 0), "y5XPvqLOrCokWRIa"),
-    ((0, 0, 0), "kurokurokurokuro"),
-]
-
-PRESETS = {
-    "global": "EN_PC",
-    "korea": "KR_PC",
-    "japan": "JP_PC",
-    "taiwan": "TW_PC",
-    "china": "CN_PC",
-    "china-beta": "CN_PC_BETA",
-}
 
 
 class BaseArgs(Tap):
-    preset: (
-        Literal["global", "korea", "japan", "taiwan", "china", "china-beta"] | None
-    ) = None  # Preset to use for primary and patch
-    prerelease: bool = False  # Use the prerelease patch source, if available
-
-    primary: (
-        Literal[
-            "obb", "local", "EN_PC", "KR_PC", "JP_PC", "TW_PC", "CN_PC", "CN_PC_BETA"
-        ]
-        | None
-    ) = None  # Primary source to use
-    obb: str | None = None  # Path to obb file. Only valid when primary is set to obb
-    game_dir: str | None = (
-        None  # Path to an installed game directory. Only valid when primary is 'local'
+    preset: Literal["global", "korea", "japan", "taiwan", "china"] | None = (
+        None  # Preset to use for downloading assets
     )
+    prerelease: bool = False  # Use the launcher's predownload channel
     patch: (
         Literal[
-            "EN",
-            "EN_PC",
-            "KR",
-            "KR_PC",
-            "JP",
-            "JP_PC",
-            "TW",
-            "TW_PC",
-            "CN",
-            "CN_PC",
-            "CN_PC_BETA",
-            "CN_BETA",
+            "EN_PC", "EN", "KR_PC", "KR", "JP_PC", "JP", "TW_PC", "TW", "CN_PC", "CN"
         ]
         | None
-    ) = None  # Patch source to use
-    version: str | None = None  # The client version to use. Inferred by default
-    cache_dir: str = ".env"  # Directory for cached bundles and source indexes
-
-    decrypt_key: str | None = None  # Decryption key to use for asset bundles
+    ) = None
+    game_dir: str | None = None  # Path to an installed game directory
+    obb: str | None = None  # Read an Android asset pack, needs --version
+    version: str | None = None  # The version of an --obb
+    cache_dir: str = ".env"  # Directory for cached bundles and catalogs
 
     def configure(self) -> None:
         # Accept --log-level after the subcommand too; SUPPRESS stops the subparser
@@ -96,23 +56,32 @@ class BundleCommandArgs(BaseArgs):
         self.add_argument("bundles", nargs="*", help="Bundles to extract")
 
 
-def selected_bundles(args: BundleCommandArgs, ss: SourceSet) -> set[str]:
-    """Resolve the explicit bundle names plus everything matched by the
-    ``--all*`` flags into a deduplicated set.
+def selected_bundles(args: BundleCommandArgs, catalog: Catalog) -> set[str]:
     """
-    listed = set(args.bundles)
+    The named bundles, the owners of named asset paths, and everything the
+    --all* flags match
+    """
+    listed = set()
+    for target in args.bundles:
+        if target in catalog.entries:
+            listed.add(target)
+            continue
+
+        owners = catalog.find_owners(target.lower())
+        if not owners:
+            raise ValueError(f"{target} names no bundle or asset")
+
+        listed |= owners
+
+    temp = catalog.find_owners(TEMP_BUNDLE_MARKER) if args.all_temp else set()
+    images = catalog.find_owners(TEXTURE_BUNDLE_MARKER) if args.all_images else set()
     listed.update(
-        bundle
-        for bundle in ss.list_all_bundles()
+        name
+        for name in catalog.entries
         if args.all
-        or (args.all_temp and bundle.endswith(".ab") and TEMP_BUNDLE_MARKER in bundle)
-        or (
-            args.all_images
-            and bundle.endswith(".ab")
-            and TEXTURE_BUNDLE_MARKER in bundle
-        )
-        or (args.all_audio and bundle.endswith(".acb"))
-        or (args.all_video and bundle.endswith(".usm"))
+        or (name.endswith(".ab") and (name in temp or name in images))
+        or (args.all_audio and name.endswith(".acb"))
+        or (args.all_video and name.endswith(".usm"))
     )
     return listed
 
@@ -163,96 +132,27 @@ def highlight(text: str, patterns: Sequence[str]) -> str:
     return "".join(out)
 
 
-def determine_decryption_key(version: tuple[int, ...]) -> str:
-    for check_version, key in DECRYPTION_KEYS:
-        if version >= check_version:
-            return key
-    return ""
-
-
-@dataclass
-class ResolvedSources:
-    """Outcome of :func:`build_source_set`: the configured source set plus the
-    resolved game version and the asset-bundle decryption key that was applied."""
-
-    sources: SourceSet
-    version: tuple[int, ...]
-    decrypt_key: str
-
-
-def _apply_decrypt_key(version: tuple[int, ...], override: str | None) -> str:
-    """Pick the decryption key (an explicit override wins, otherwise it's derived
-    from the version) and apply it to UnityPy's process-global state. Returns the
-    key so worker processes that need to re-apply it can be handed the value."""
-    key = override if override is not None else determine_decryption_key(version)
-    UnityPy.set_assetbundle_decrypt_key(key)
-    return key
-
-
-def build_source_set(args: BaseArgs) -> ResolvedSources:
-    # Default to global when no source is specified; --primary/--patch opts out.
-    if args.preset is None and args.primary is None and args.patch is None:
-        args.preset = "global"
-
-    primary = PRESETS[args.preset] if args.preset is not None else args.primary
-    patch = PRESETS[args.preset] if args.preset is not None else args.patch
-
-    if primary is None:
-        raise ValueError("No primary source specified (use --preset or --primary)")
-    if args.obb is not None and args.version is None:
-        raise ValueError(
-            "Version must be specified when using an obb file as the primary source"
-        )
-    if primary == "local" and args.game_dir is None:
-        raise ValueError("--game-dir is required when the primary source is 'local'")
-    if args.game_dir is not None and primary != "local":
-        raise ValueError("--game-dir is only valid together with --primary local")
-
-    source_set = SourceSet(args.cache_dir)
-
-    # When the version is known up front (always so for OBB), resolve and apply
-    # the decrypt key *before* add_primary, since reading an OBB index bundle
-    # needs it. Otherwise the version is inferred from the primary source below.
-    explicit_version = parse_version(args.version) if args.version is not None else None
-    decrypt_key: str | None = None
-    if explicit_version is not None:
-        decrypt_key = _apply_decrypt_key(explicit_version, args.decrypt_key)
-
-    source_set.add_primary(primary, args.obb, args.prerelease, game_dir=args.game_dir)
-
-    version = explicit_version
-    if version is None:
-        inferred = source_set.version()
-        if inferred is None:
-            raise SourceError(
-                f"Could not determine the version from {primary}. Pass --version explicitly."
-            )
-        version = inferred[:3]
-    if decrypt_key is None:
-        decrypt_key = _apply_decrypt_key(version, args.decrypt_key)
-
-    if patch is not None:
-        source_set.add_patch(patch, args.version)
-
-    if not decrypt_key:
-        raise RuntimeError(
-            "No decryption key was able to be determined. Specify manually!"
-        )
-
-    return ResolvedSources(source_set, version, decrypt_key)
+def open_game_from_args(args: BaseArgs) -> Game:
+    return open_game(
+        args.preset,
+        args.cache_dir,
+        channel=Channel.PREDOWNLOAD if args.prerelease else Channel.DEFAULT,
+        patch=args.patch,
+        install=args.game_dir,
+        obb=args.obb,
+        version=args.version,
+    )
 
 
 @contextmanager
-def open_lazy_env(args: BaseArgs) -> Iterator[tuple[ResolvedSources, LazyEnv]]:
+def open_lazy_env(args: BaseArgs) -> Iterator[LazyEnv]:
     """
-    Resolve the sources and open a LazyEnv over every bundle they list,
-    cached under `--cache-dir`
+    Open the game and a LazyEnv over every bundle it lists, cached under `--cache-dir`
     """
-    resolved = build_source_set(args)
-    resolved.sources.warm()
-    catalog = {b.lower() for b in resolved.sources.list_all_bundles()}
-    env = LazyEnv(BundleStore(resolved.sources, args.cache_dir), catalog)
+    game = open_game_from_args(args)
+    catalog = {name.lower() for name in game.catalog.entries}
+    env = LazyEnv(BundleStore(game, args.cache_dir), catalog)
     try:
-        yield resolved, env
+        yield env
     finally:
         env.close()
