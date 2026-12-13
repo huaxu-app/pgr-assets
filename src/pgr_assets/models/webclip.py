@@ -4,8 +4,8 @@ from concurrent.futures import Future, wait
 from dataclasses import dataclass
 from typing import cast
 
+import meteorjson
 import numpy as np
-import orjson
 
 from pgr_assets.models import coords
 from pgr_assets.models.animation import Animation
@@ -239,9 +239,7 @@ def find_root_node(
     displacement is not root motion.
     """
     moving = [
-        (depths[node], node)
-        for node in nodes
-        if node not in cleared and node in roots
+        (depths[node], node) for node in nodes if node not in cleared and node in roots
     ]
     return min(moving)[1] if moving else None
 
@@ -296,7 +294,7 @@ class ClipWriter:
             }
         if events:
             document["events"] = [event.as_dict() for event in events]
-        payload = orjson.dumps(document)
+        payload = meteorjson.dumps(document)
         written = ClipFile(
             path=relative,
             duration=duration,
