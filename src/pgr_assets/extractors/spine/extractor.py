@@ -322,7 +322,7 @@ def crawl(
             logger.debug("Got UiObject -> likely Movie Spine")
             ui = _script(obj, _UiObject)
             spine.spine_order_list = [x.path_id for x in ui.ObjList]
-            spine.found_size = (1000, 1080)
+            spine.found_size = (round(LAYOUT_CANVAS[2]), round(LAYOUT_CANVAS[3]))
         elif class_name == "XEffectScaler":
             scaler = _script(obj, _XEffectScaler)
             spine.found_size = (round(scaler.DesignWidth), round(scaler.DesignHeight))

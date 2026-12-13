@@ -260,6 +260,9 @@ class Spine:
         if self.render_quirk is not None:
             obj["renderQuirk"] = self.render_quirk
 
+        if self.spine_order_list is not None:
+            obj["cropToContent"] = True
+
         animation_counts = Counter(
             x.default_animation for x in self.spines if x.default_animation is not None
         )
