@@ -42,16 +42,23 @@ class RecoverNamesTest(unittest.TestCase):
             make_file_name("assets/product/ui/foo/bar.prefab.ab"): "asset",
             make_file_name("assets/product/ui/foo.ab"): "folder",
             make_file_name("xtreecalcnew_texture_000042.ab"): "shared",
+            make_file_name("assets/product/ui/gone/single.png.ab"): "known",
             make_file_name("__boundary_x"): "read",
         }
 
-        names = recover_names(files, self.manifest, lambda file: "__boundary_x")
+        names = recover_names(
+            files,
+            self.manifest,
+            lambda file: "__boundary_x",
+            ["assets/product/ui/gone/single.png.ab", "assets/unrelated.ab"],
+        )
 
         self.assertEqual(
             {
                 "assets/product/ui/foo/bar.prefab.ab",
                 "assets/product/ui/foo.ab",
                 "xtreecalcnew_texture_000042.ab",
+                "assets/product/ui/gone/single.png.ab",
                 "__boundary_x",
             },
             set(names.values()),

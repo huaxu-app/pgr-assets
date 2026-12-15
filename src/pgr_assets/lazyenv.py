@@ -147,9 +147,19 @@ class LazyEnv(UnityPy.Environment):
 
     def bundle_of(self, path: str, default: str) -> str:
         """
-        The bundle holding an asset, `default` when the catalog does not know it
+        The bundle holding an asset. 7.0 manifests leave dependency assets out, so a path
+        the catalog does not know is looked for in the resident bundles, then `default`
         """
-        return self.game.catalog.find_owner(path) or default
+        owner = self.game.catalog.find_owner(path)
+        if owner is None:
+            lowered = path.lower()
+            owner = next((b for b in self._lru if self._holds(b, lowered)), None)
+        return owner or default
+
+    def _holds(self, bundle: str, path: str) -> bool:
+        # Reads the containers without touching, a miss is no dependency of the build
+        serialized = list_serialized_files(self.files[bundle]).values()
+        return any(path in s.container for s in serialized)
 
     def find_object(
         self, bundle: str, path: str, kind: ClassIDType | None = None

@@ -20,8 +20,9 @@ from .xbuildconfig import XBuildConfig, extract_build_config
 
 logger = logging.getLogger("pgr-assets.game")
 
-_LAUNCHER = "https://prod-alicdn-gamestarter.kurogame.com/launcher/game"
-_LAUNCHER_CN = "https://prod-cn-alicdn-gamestarter.kurogame.com/launcher/game"
+# The unified KURO GAMES launcher, also the only index that announces a predownload
+_LAUNCHER = "https://prod-alicdn-gamestarter.kurogame.com/launcher/game/50004_P7xcUZnEr1AXIGON25E6KjpOgTlVrg6e"
+_LAUNCHER_CN = "https://prod-cn-alicdn-gamestarter.kurogame.com/launcher/game/10011_q7Lm2Xv9Pz4RaK8tNy5BcH3WsF6EjD0G"
 
 
 class Channel(StrEnum):
@@ -84,21 +85,11 @@ PATCHES = {
 }
 
 REGIONS = {
-    "global": Region(
-        f"{_LAUNCHER}/G143/50015_LWdk9D2Ep9mpJmqBZZkcPBU2YNraEWBQ", "EN_PC"
-    ),
-    "korea": Region(
-        f"{_LAUNCHER}/G286/50011_XefwDdpgPxxLABoTOD0yuqTFBC3koJZ0", "KR_PC"
-    ),
-    "japan": Region(
-        f"{_LAUNCHER}/G282/50007_NxWGZ0d254oWqZKuuL6szOK7WRLPt668", "JP_PC"
-    ),
-    "taiwan": Region(
-        f"{_LAUNCHER}/G279/50016_i2n5NLmdCAmOGP3J1tJOlWKNSMQuyWL7", "TW_PC"
-    ),
-    "china": Region(
-        f"{_LAUNCHER_CN}/G148/10011_qYQv6TyyyhCKD3ox3gssyolNPwMoCPZt", "CN_PC"
-    ),
+    "global": Region(f"{_LAUNCHER}/G143/en/index.json", "EN_PC"),
+    "korea": Region(f"{_LAUNCHER}/G286/kr/index.json", "KR_PC"),
+    "japan": Region(f"{_LAUNCHER}/G282/jp/index.json", "JP_PC"),
+    "taiwan": Region(f"{_LAUNCHER}/G279/tw/index.json", "TW_PC"),
+    "china": Region(f"{_LAUNCHER_CN}/G148/bilibili/index.json", "CN_PC"),
 }
 
 _OBB_MATRIX = "assets/resource/matrix/"
@@ -163,13 +154,15 @@ def locate_install(
 def read_launcher(
     region: str, channel: Channel, cache_dir: str
 ) -> tuple[str, XBuildConfig]:
-    launcher = json.loads(fetch_url(f"{REGIONS[region].launcher}/index.json"))
-    if channel not in launcher:
+    launcher = json.loads(fetch_url(REGIONS[region].launcher))
+    section = launcher if channel is Channel.DEFAULT else launcher.get("predownload")
+    if not section:
         raise SourceIndexError(f"The {region} launcher has no {channel} channel")
 
-    section = launcher[channel]
-    hosts = tuple(host["url"].rstrip("/") for host in launcher["default"]["cdnList"])
-    path = f"{section['resourcesBasePath'].strip('/')}/PGR_Data/resources.assets"
+    pack = section["resourcePacks"]["default"]
+    version, base = pack["version"], pack["baseUrl"]
+    hosts = tuple(host["url"].rstrip("/") for host in launcher["cdnList"])
+    path = f"{base.strip('/')}/PGR_Data/resources.assets"
 
     # The path carries a per-build token, which we can reuse as a cache key
     cache = os.path.join(cache_dir, ".meta", f"buildconfig-{hash_name(path)}.json")
@@ -178,7 +171,7 @@ def read_launcher(
         config = extract_build_config(Mirrors(hosts).get(path))
         _write_config(cache, config)
 
-    return section["version"], config
+    return version, config
 
 
 def open_patch(

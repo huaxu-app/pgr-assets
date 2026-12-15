@@ -1,9 +1,16 @@
+import glob
 import hashlib
 import os
 
 import UnityPy
 
-from .catalog import Catalog, build_catalog, read_catalog, write_catalog
+from .catalog import (
+    Catalog,
+    build_catalog,
+    read_catalog,
+    read_known_names,
+    write_catalog,
+)
 from .errors import BlobDownloadError, BlobNotFoundException
 from .matrix import open_bundle
 from .origins import (
@@ -89,7 +96,8 @@ def _load_catalog(origin: Origin, cache_dir: str) -> Catalog:
     stamp = f"{origin.index.sha1}-{len(origin.locations)}"
     catalog = read_catalog(path, stamp)
     if catalog is None:
-        catalog = build_catalog(origin.index, origin.fetch)
+        others = glob.glob(os.path.join(cache_dir, ".meta", "catalog-*"))
+        catalog = build_catalog(origin.index, origin.fetch, read_known_names(others))
         write_catalog(path, stamp, catalog)
 
     return catalog

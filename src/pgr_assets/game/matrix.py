@@ -101,11 +101,15 @@ def read_bundle_name(data: bytes) -> str:
 
 
 def recover_names(
-    files: Iterable[str], manifest: Manifest, read_name: Callable[[str], str]
+    files: Iterable[str],
+    manifest: Manifest,
+    read_name: Callable[[str], str],
+    known: Iterable[str] = (),
 ) -> dict[str, str]:
     """
     Reverse the hashed names of the bundles. This happens in two stages:
-    1. Generate a large amount of candidates, this satisfies the patterns for generic images bundles and such
+    1. Generate a large amount of candidates, this satisfies the patterns for generic images bundles and such,
+       plus the known names of earlier catalogs
     2. Read the remaining names directly from the bundles
 
     We prefer 1 since 2 requires us to download the bundle to determine whats in it.
@@ -114,7 +118,10 @@ def recover_names(
     names: dict[str, str] = {}
 
     guesses = chain(
-        [MANIFEST_NAME], _guess_asset_names(manifest.assets), _guess_generated_names()
+        [MANIFEST_NAME],
+        _guess_asset_names(manifest.assets),
+        _guess_generated_names(),
+        known,
     )
     for candidate in guesses:
         file = wanted.pop(hash_name(candidate), None)

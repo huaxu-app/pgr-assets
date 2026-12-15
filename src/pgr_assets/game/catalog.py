@@ -1,5 +1,5 @@
 import logging
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import NamedTuple
 
@@ -41,7 +41,9 @@ class Catalog:
         }
 
 
-def build_catalog(index: Index, fetch: Callable[[str], bytes]) -> Catalog:
+def build_catalog(
+    index: Index, fetch: Callable[[str], bytes], known: Iterable[str] = ()
+) -> Catalog:
     if MANIFEST_FILE not in index.files:
         raise SourceIndexError("The origin does not hold the manifest of its index")
 
@@ -49,7 +51,7 @@ def build_catalog(index: Index, fetch: Callable[[str], bytes]) -> Catalog:
     names = {file: info.path for file, info in index.files.items() if info.path}
     nameless = [file for file in index.files if file not in names]
     names |= recover_names(
-        nameless, manifest, lambda file: read_bundle_name(fetch(file))
+        nameless, manifest, lambda file: read_bundle_name(fetch(file)), known
     )
 
     entries = {
@@ -61,6 +63,11 @@ def build_catalog(index: Index, fetch: Callable[[str], bytes]) -> Catalog:
         for asset, owner in zip(manifest.assets, manifest.owners)
         if manifest.files[owner] in names
     }
+    # 7.0 manifests leave out the bundles named after their single asset
+    for name in entries:
+        if name.endswith(".ab"):
+            owners.setdefault(name.removesuffix(".ab"), name)
+
     return Catalog(entries, owners)
 
 
@@ -79,6 +86,24 @@ def read_catalog(path: str, stamp: str) -> Catalog | None:
     names = {name: name for name in entries}
     owners = {asset: names.get(name, name) for asset, name in data["owners"].items()}
     return Catalog(entries, owners)
+
+
+def read_known_names(paths: Iterable[str]) -> set[str]:
+    """
+    Bundle names of other cached catalogs, most of which carry over between builds
+    """
+    names: set[str] = set()
+    for path in paths:
+        try:
+            with open(path, "rb") as handle:
+                data = msgpack.loads(handle.read(), strict_map_key=False)
+        except (OSError, ValueError):
+            continue
+
+        if isinstance(data, dict) and isinstance(data.get("entries"), dict):
+            names.update(data["entries"])
+
+    return names
 
 
 def write_catalog(path: str, stamp: str, catalog: Catalog) -> None:
