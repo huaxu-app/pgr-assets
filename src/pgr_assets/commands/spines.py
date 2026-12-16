@@ -6,6 +6,7 @@ from UnityPy.enums import ClassIDType
 
 from pgr_assets.asset_paths import SPINE_BUNDLE_PREFIX, SPINE_PREFAB_PREFIX
 from pgr_assets.extractors.spine import quirks
+from pgr_assets.extractors.spine.drama import read_drama_states
 from pgr_assets.extractors.spine.extractor import extract_spine
 from pgr_assets.lazyenv import LazyEnv
 
@@ -53,6 +54,7 @@ def spines_cmd(args: SpinesCommand) -> None:
             if args.only_login
             else sorted(game.catalog.find_owners(SPINE_BUNDLE_PREFIX, ".prefab"))
         )
+        drama = {} if args.only_login else read_drama_states(env, game.version)
 
         for bundle in tqdm(bundles):
             with env.pin(bundle):
@@ -74,6 +76,7 @@ def spines_cmd(args: SpinesCommand) -> None:
                             [read_prefab(env, bundle, prefab)],
                             args.output,
                             write_json=args.with_json,
+                            drama=drama.get(prefab),
                         )
                     except Exception:
                         logger.exception(f"Failed to extract {name}")

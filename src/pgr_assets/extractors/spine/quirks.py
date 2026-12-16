@@ -45,6 +45,8 @@ quirks = {
     "activityspine/activity21/activity21": {"all_scale": 0.26},
     "activityspine/activityspinechunjieqishi": {"render": "short"},
     "uispine/uigoldenminerspine": {"all_scale": 0.14, "size": (100, 100)},
+    # HeadV2P0 mounts these on its 180x180 root, zoomed to the 256 of the static icons
+    "uispine/uiheadportrait/": {"zoom": 256 / 180, "size": (256, 256)},
     # Prefab framing crops most of the art, matches wgaa-archive
     "4_6_spine/v46_uiconcertpreheating/v46_tuningstage1_luxiya": {
         "all_scale": 0.753,
@@ -143,15 +145,23 @@ def apply_quirk(spine: Spine) -> None:
     if quirk is None:
         return
 
-    if quirk.get("all_scale") is not None:
+    # zoom multiplies each skeleton's own scale, all_scale replaces it
+    zoom = quirk.get("zoom")
+    if quirk.get("all_scale") is not None or zoom is not None:
         for s in spine.spines:
+            ratio = zoom or quirk["all_scale"] / s.scale
             # Followed images sit in bone space, which leaves out the skeleton scale
-            ratio = quirk["all_scale"] / s.scale
             for image in spine.images:
                 if image.follow is not None and image.follow.skeleton == s.name:
                     image.position = _scaled(image.position, ratio)
                     image.size = _scaled(image.size, ratio)
-            s.scale = quirk["all_scale"]
+            if zoom is None:
+                s.scale = quirk["all_scale"]
+                continue
+            # shortcut: zoom leaves unfollowed images and clips alone, fine while only image-less rigs use it
+            s.scale = round(s.scale * zoom, 4)
+            if s.position is not None:
+                s.position = _scaled(s.position, zoom)
 
     if quirk.get("size") is not None:
         spine.found_size = quirk["size"]

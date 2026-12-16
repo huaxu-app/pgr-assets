@@ -38,6 +38,8 @@ class SpineInfo:
     ids: set[int] = field(default_factory=set)
     clip: Box | None = None
     default_animation: str | None = None
+    # Output name -> animations per track, see drama.py
+    animations: dict[str, list[str]] | None = None
 
     textures: list[tuple[str, Image.Image]] = field(default_factory=list)
     atlas: str | None = None
@@ -65,6 +67,8 @@ class SpineInfo:
         }
         if self.clip is not None:
             obj["clip"] = self.clip
+        if self.animations is not None:
+            obj["animations"] = self.animations
         return obj
 
     def write(self, output_dir: str) -> None:

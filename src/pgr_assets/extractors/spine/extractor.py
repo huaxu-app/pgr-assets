@@ -10,6 +10,7 @@ from UnityPy import classes
 
 from pgr_assets.converters.unity_to_json import jsonify
 
+from .drama import DramaStates
 from .models import BoneFollower, Box, Follow, ImageInfo, Spine, SpineInfo
 from .quirks import apply_quirk
 
@@ -497,6 +498,7 @@ def extract_spine(
     obj: list[classes.GameObject],
     output_dir: str,
     write_json: bool = False,
+    drama: DramaStates | None = None,
 ) -> None:
     spine = Spine(name)
 
@@ -505,6 +507,10 @@ def extract_spine(
 
     spine.finalize()
     apply_quirk(spine)
+
+    if drama is not None and len(spine.spines) == 1:
+        spine.spines[0].animations = drama.animations
+        spine.spines[0].default_animation = drama.idle
 
     if len(spine.spines) > 0:
         spine.write(output_dir)
