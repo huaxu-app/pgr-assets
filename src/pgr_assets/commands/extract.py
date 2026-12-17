@@ -2,6 +2,7 @@ import concurrent.futures
 import ctypes
 import dbm.sqlite3
 import gc
+import hashlib
 import json
 import logging
 import os
@@ -26,7 +27,11 @@ from pgr_assets.audio.variants import (
 )
 from pgr_assets.disk import write_bytes
 from pgr_assets.game import BlobNotFoundException, Game, SourceError
-from pgr_assets.image_names import find_ambiguous_images, make_image_reference
+from pgr_assets.image_names import (
+    bundle_naming_keys,
+    find_ambiguous_images,
+    make_image_reference,
+)
 from pgr_assets.logging_setup import log_to_queue, worker_logs
 
 from ..extractors.video_encoders import BaseVideoEncoder, HlsEncoder, WebMp4Encoder
@@ -78,6 +83,7 @@ class State:
     audio_format: AudioFormat
     video_encoders: list[BaseVideoEncoder]
     ambiguous_images: dict[str, str]
+    naming_keys: dict[str, str]
 
     def __init__(self, game: Game, args: ExtractCommand):
         self.game = game
@@ -87,10 +93,19 @@ class State:
         self.webp = not args.no_webp
         self.audio_format = WAV if args.raw_audio else MP3
         self.ambiguous_images = {}
+        self.naming_keys = {}
 
         self.video_encoders = [WebMp4Encoder()]
         if args.hls:
             self.video_encoders.append(HlsEncoder())
+
+    def cache_value(self, bundle: str) -> bytes:
+        # an image's output name depends on its rivals, so a rival coming or going is a change
+        value = self.game.catalog.entries[bundle].sha1
+        naming = self.naming_keys.get(bundle)
+        if naming:
+            value += "+" + hashlib.sha1(naming.encode()).hexdigest()
+        return value.encode()
 
     def load_cues(self):
         self.cues.init(self.game)
@@ -249,7 +264,7 @@ def execute_in_pool(
                     continue
 
                 if cache is not None:
-                    cache[bundle.encode()] = state.game.catalog.entries[bundle].sha1.encode()
+                    cache[bundle.encode()] = state.cache_value(bundle)
 
     return fail_count
 
@@ -267,6 +282,7 @@ def extract_cmd(args: ExtractCommand):
     game = open_game_from_args(args)
     state = State(game, args)
     state.ambiguous_images = find_ambiguous_images(game.catalog.owners)
+    state.naming_keys = bundle_naming_keys(game.catalog.owners, state.ambiguous_images)
 
     listed_bundles = selected_bundles(args, game.catalog)
 
@@ -293,9 +309,10 @@ def extract_cmd(args: ExtractCommand):
 
     with skip_cache as cache:
         if cache is not None:
-            entries = game.catalog.entries
             listed_bundles = {
-                b for b in listed_bundles if cache.get(b.encode()) != entries[b].sha1.encode()
+                b
+                for b in listed_bundles
+                if cache.get(b.encode()) != state.cache_value(b)
             }
 
         ok_count, fail_count = run_pools(args, state, listed_bundles, cache)
