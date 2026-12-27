@@ -78,7 +78,7 @@ UIMODEL_COLUMNS = (
     "HideNodeName",
 )
 # Weapons, dorm chibis, DLC chips and scene props in uimodel belong to other scopes or none
-UI_PREFAB = ROLE_PREFIX + "charaterprefab/"
+UI_PREFABS = (ROLE_PREFIX + "charaterprefab/", ROLE_PREFIX + "dlccharacterprefab/")
 LAYER_TABLE = "npcanimatorlayerinfo.tab.bytes"
 SPECIAL_CASE = "SpecialWeaponCase"
 FIGHT_MOUNT = "WeaponCase"
@@ -169,7 +169,7 @@ def attach_ui_rows(
     for row in rows:
         entry = read_entry(row)
         ui = read_ui_row(row)
-        if entry is None or ui is None or not entry.model_path.startswith(UI_PREFAB):
+        if entry is None or ui is None or not entry.model_path.startswith(UI_PREFABS):
             continue
         by_path.setdefault(entry.model_path, []).append(ui)
         firsts.setdefault(entry.model_path, entry)
