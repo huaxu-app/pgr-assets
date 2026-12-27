@@ -7,10 +7,12 @@ requires-python = ">=3.13"
 dependencies = [
     "brotli>=1.2.1",
     "lameenc>=1.8.1",
+    "lz4>=4.4.5",
     "msgpack>=1.2.3",
     "numpy>=2.5.2",
     "meteorjson>=3.12.0",
     "pillow>=13.0.0",
+    "platformdirs>=4.15.1",
     "pycricodecs-archive>=0.4.11",
     "pycryptodome>=3.23.0",
     "pygltflib>=1.16.5",

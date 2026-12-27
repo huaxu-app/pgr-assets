@@ -40,7 +40,7 @@ pgr-assets extract --preset global assets/product/texture/image/rolestory --outp
 pgr-assets extract --preset global assets/temp/bytes/client/achievement.ab --output ./out
 
 # Re-run after a game update, the skip cache skips unchanged bundles
-pgr-assets extract --preset global --all --output ./out --cache ./out/.skip.db
+pgr-assets extract --preset global --all --output ./out --skip-db ./out/.skip.db
 
 # More verbose logging
 pgr-assets extract --preset global --all-audio --output ./out --log-level debug
@@ -61,10 +61,17 @@ pgr-assets extract --preset global --all-audio --output ./out --log-level debug
 
 ## Bundle names on 4.9+
 
-From 4.9.0 onwards, PGR names files after the hash of their bundle's name, 
+From 4.9.0 onwards, PGR names files after the hash of their bundle's name,
 and tries to pack multiple (image) assets into the same bundle.
 We try to recover the bundle names, so the underlying logic shouldn't break,
 but you cannot directly address an image by appending .ab anymore.
+
+For names we cannot guess ahead of time, we're forced to download the bundle to verify its name.
+I've implemented a new version of this that downloads as *little* of these bundles as possible and
+caches them globally across all versions and regions. 
+Assume a cold start might take a minute or a bit more to run and will download around 350MB.
+Subsequent runs will be much faster.
+If you're running with docker, please ensure the `/state` directory is a volume to keep the cache.
 
 ## Requirements
 

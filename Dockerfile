@@ -35,8 +35,9 @@ COPY --from=mwader/static-ffmpeg:7.1 /ffmpeg /usr/local/bin/
 COPY --from=build /app/.venv /app/.venv
 COPY --from=build /app/src /app/src
 ENV PATH="/app/.venv/bin:$PATH"
+ENV PGR_ASSETS_HOME=/state
 
 WORKDIR /app
 # Pass the subcommand and its flags as args, e.g.:
-#   docker run -v ./out:/out pgr-assets extract --preset global --all-images --output /out
+#   docker run -v pgr-state:/state -v ./out:/out pgr-assets extract --preset global --all-images --output /out
 ENTRYPOINT ["pgr-assets"]

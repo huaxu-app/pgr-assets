@@ -46,11 +46,13 @@ class RecoverNamesTest(unittest.TestCase):
             make_file_name("__boundary_x"): "read",
         }
 
-        names = recover_names(
-            files,
-            self.manifest,
-            lambda file: "__boundary_x",
-            ["assets/product/ui/gone/single.png.ab", "assets/unrelated.ab"],
+        names = dict(
+            recover_names(
+                files,
+                self.manifest,
+                lambda file: "__boundary_x",
+                ["assets/product/ui/gone/single.png.ab", "assets/unrelated.ab"],
+            )
         )
 
         self.assertEqual(
@@ -68,4 +70,4 @@ class RecoverNamesTest(unittest.TestCase):
     def test_rejects_a_name_that_does_not_hash_to_its_file(self):
         files = [make_file_name("__boundary_x")]
         with self.assertRaises(SourceIndexError):
-            recover_names(files, self.manifest, lambda file: "__boundary_y")
+            list(recover_names(files, self.manifest, lambda file: "__boundary_y"))

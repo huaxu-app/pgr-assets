@@ -1,4 +1,5 @@
 import os
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from requests import RequestException, Session
@@ -9,6 +10,7 @@ from .errors import BlobDownloadError
 
 # (connect timeout, read timeout) in seconds. A dead CDN must not hang the run forever.
 _DEFAULT_TIMEOUT = (10, 60)
+MAX_IN_FLIGHT = 256
 
 _session: Session | None = None
 _session_pid: int | None = None
@@ -56,7 +58,7 @@ def get_session() -> Session:
     adapter = _TimeoutHTTPAdapter(
         timeout=_DEFAULT_TIMEOUT,
         pool_connections=32,
-        pool_maxsize=32,
+        pool_maxsize=MAX_IN_FLIGHT,
         max_retries=retry,
     )
     session.mount("http://", adapter)
@@ -75,6 +77,22 @@ def fetch_url(url: str) -> bytes:
     return resp.content
 
 
+def fetch_range(url: str, start: int, end: int) -> bytes | None:
+    """
+    None when the host ignores the range, before its whole body is read
+    """
+    headers = {"Range": f"bytes={start}-{end - 1}"}
+    with get_session().get(url, headers=headers, stream=True) as resp:
+        if resp.status_code == 200:
+            return None
+        if resp.status_code != 206:
+            raise BlobDownloadError(f"{url}: {resp.status_code}")
+        if not resp.headers.get("Content-Range", "").startswith(f"bytes {start}-"):
+            raise BlobDownloadError(f"{url}: sent {resp.headers.get('Content-Range')}")
+
+        return resp.content
+
+
 @dataclass
 class Mirrors:
     """
@@ -85,12 +103,18 @@ class Mirrors:
     _start: int = 0
 
     def get(self, path: str) -> bytes:
+        return self._try(fetch_url, path)
+
+    def get_range(self, path: str, start: int, end: int) -> bytes | None:
+        return self._try(lambda url: fetch_range(url, start, end), path)
+
+    def _try[T](self, fetch: Callable[[str], T], path: str) -> T:
         failures = []
         for offset in range(len(self.hosts)):
             index = (self._start + offset) % len(self.hosts)
             url = f"{self.hosts[index]}/{path}"
             try:
-                data = fetch_url(url)
+                data = fetch(url)
             except (BlobDownloadError, RequestException) as error:
                 failures.append(str(error))
                 continue

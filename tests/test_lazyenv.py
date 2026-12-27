@@ -49,7 +49,7 @@ class FakeBundleFile(BundleFile):
 
 class FakeEnv(LazyEnv):
     def __init__(self, store, catalog, graph, budget_mb=2048):
-        super().__init__(store, catalog, budget_mb=budget_mb)
+        super().__init__(store, catalog, store.cache_dir, budget_mb=budget_mb)
         self._graph = graph
         self.parsed: list[str] = []
 

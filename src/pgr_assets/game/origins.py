@@ -105,9 +105,16 @@ class Origin:
     index: Index
     locations: dict[str, str]
     read: Callable[[str], bytes]
+    read_range: Callable[[str, int, int], bytes | None]
 
     def fetch(self, file: str) -> bytes:
         return self.read(self.locations[file])
+
+    def fetch_range(self, file: str, start: int, end: int) -> bytes | None:
+        """
+        None when the origin can only send the whole file
+        """
+        return self.read_range(self.locations[file], start, end)
 
 
 def resolve_roots(
@@ -151,9 +158,7 @@ def locate_install(
     return located
 
 
-def read_launcher(
-    region: str, channel: Channel, cache_dir: str
-) -> tuple[str, XBuildConfig]:
+def read_launcher(region: str, channel: Channel, home: str) -> tuple[str, XBuildConfig]:
     launcher = json.loads(fetch_url(REGIONS[region].launcher))
     section = launcher if channel is Channel.DEFAULT else launcher.get("predownload")
     if not section:
@@ -165,7 +170,7 @@ def read_launcher(
     path = f"{base.strip('/')}/PGR_Data/resources.assets"
 
     # The path carries a per-build token, which we can reuse as a cache key
-    cache = os.path.join(cache_dir, ".meta", f"buildconfig-{hash_name(path)}.json")
+    cache = os.path.join(home, f"buildconfig-{hash_name(path)}.json")
     config = _read_config(cache)
     if config is None:
         config = extract_build_config(Mirrors(hosts).get(path))
@@ -205,7 +210,7 @@ def open_patch(
         for file, info in index.files.items()
     }
 
-    return Origin(f"patch-{name}-{app}", index, locations, mirrors.get)
+    return Origin(f"patch-{name}", index, locations, mirrors.get, mirrors.get_range)
 
 
 def open_install(path: str) -> tuple[Origin, XBuildConfig]:
@@ -226,28 +231,30 @@ def open_install(path: str) -> tuple[Origin, XBuildConfig]:
         _keep_located(index, located),
         {file: str(streaming / rel) for file, rel in located.items()},
         _read_path,
+        _read_path_range,
     )
     return origin, extract_build_config(resources.read_bytes())
 
 
 def open_obb(path: str) -> Origin:
-    with ZipFile(path) as obb:
-        members = {
-            name.removeprefix(_OBB_MATRIX): name
-            for name in obb.namelist()
-            if name.startswith(_OBB_MATRIX)
-        }
-        if "InPkgIndex" not in members:
-            raise SourceIndexError(f"{path} has no {_OBB_MATRIX}InPkgIndex")
+    # stays open for the range reads, reopening parses the whole member list every time
+    obb = ZipFile(path)
+    members = {
+        name.removeprefix(_OBB_MATRIX): name
+        for name in obb.namelist()
+        if name.startswith(_OBB_MATRIX)
+    }
+    if "InPkgIndex" not in members:
+        raise SourceIndexError(f"{path} has no {_OBB_MATRIX}InPkgIndex")
 
-        index = read_index(obb.read(members["InPkgIndex"]))
-
+    index = read_index(obb.read(members["InPkgIndex"]))
     located = {file: members[file] for file in index.files if file in members}
     return Origin(
         f"obb-{hash_name(os.path.abspath(path))}",
         _keep_located(index, located),
         located,
         partial(_read_member, path),
+        partial(_read_member_range, obb),
     )
 
 
@@ -282,6 +289,24 @@ def _read_path(path: str) -> bytes:
         return Path(path).read_bytes()
     except OSError as error:
         raise BlobDownloadError(f"{path}: {error!r}") from error
+
+
+def _read_path_range(path: str, start: int, end: int) -> bytes:
+    try:
+        with open(path, "rb") as handle:
+            handle.seek(start)
+            return handle.read(end - start)
+    except OSError as error:
+        raise BlobDownloadError(f"{path}: {error!r}") from error
+
+
+def _read_member_range(obb: ZipFile, member: str, start: int, end: int) -> bytes:
+    try:
+        with obb.open(member) as handle:
+            handle.seek(start)
+            return handle.read(end - start)
+    except (OSError, BadZipFile, KeyError) as error:
+        raise BlobDownloadError(f"{obb.filename} {member}: {error!r}") from error
 
 
 def _read_member(zip_path: str, member: str) -> bytes:

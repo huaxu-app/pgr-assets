@@ -61,7 +61,8 @@ class ExtractCommand(BundleCommandArgs):
     hls: bool = False  # Write HLS variants alongside MP4 videos
     no_webp: bool = False  # Skip WebP images and thumbnails, write PNG only
 
-    cache: str | None = None  # Skip cache, one sha1 per extracted bundle
+    skip_db: str | None = None  # Skip cache, one sha1 per extracted bundle
+    cache: str | None = None  # Deprecated, use --skip-db
     write_settings: bool = (
         False  # Write preset, version and asset metadata to settings.json
     )
@@ -299,11 +300,16 @@ def extract_cmd(args: ExtractCommand):
     if has_audio:
         state.load_cues()
 
+    skip_db = args.skip_db
+    if args.cache:
+        logger.warning("--cache is deprecated, use --skip-db")
+        skip_db = skip_db or args.cache
+
     try:
-        skip_cache = dbm.sqlite3.open(args.cache, "c") if args.cache else nullcontext()  # noqa: SIM115, entered below
+        skip_cache = dbm.sqlite3.open(skip_db, "c") if skip_db else nullcontext()  # noqa: SIM115, entered below
     except sqlite3.DatabaseError:
         logger.error(
-            f"{args.cache} is not a skip cache, delete it or point --cache at a new file"
+            f"{skip_db} is not a skip cache, delete it or point --skip-db at a new file"
         )
         sys.exit(1)
 

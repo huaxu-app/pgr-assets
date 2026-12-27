@@ -1,4 +1,3 @@
-import glob
 import hashlib
 import os
 
@@ -8,11 +7,11 @@ from .catalog import (
     Catalog,
     build_catalog,
     read_catalog,
-    read_known_names,
     write_catalog,
 )
 from .errors import BlobDownloadError, BlobNotFoundException
 from .matrix import open_bundle
+from .names import NameList
 from .origins import (
     PATCHES,
     REGIONS,
@@ -56,7 +55,7 @@ class Game:
 
 def open_game(
     region: str | None,
-    cache_dir: str,
+    home: str,
     *,
     channel: Channel = Channel.DEFAULT,
     patch: str | None = None,
@@ -84,20 +83,19 @@ def open_game(
         game_version = _parse_version(config.display_version)
     else:
         region = region or "global"
-        launcher_version, config = read_launcher(region, channel, cache_dir)
+        launcher_version, config = read_launcher(region, channel, home)
         game_version = _parse_version(launcher_version)
         origin = open_patch(patch or REGIONS[region].patch, config, game_version)
 
-    return Game(region, game_version, _load_catalog(origin, cache_dir), origin)
+    return Game(region, game_version, _load_catalog(origin, home), origin)
 
 
-def _load_catalog(origin: Origin, cache_dir: str) -> Catalog:
-    path = os.path.join(cache_dir, ".meta", f"catalog-{origin.label}")
+def _load_catalog(origin: Origin, home: str) -> Catalog:
+    path = os.path.join(home, f"catalog-{origin.label}")
     stamp = f"{origin.index.sha1}-{len(origin.locations)}"
     catalog = read_catalog(path, stamp)
     if catalog is None:
-        others = glob.glob(os.path.join(cache_dir, ".meta", "catalog-*"))
-        catalog = build_catalog(origin.index, origin.fetch, read_known_names(others))
+        catalog = build_catalog(origin, NameList(home))
         write_catalog(path, stamp, catalog)
 
     return catalog

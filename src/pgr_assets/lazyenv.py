@@ -76,6 +76,7 @@ class LazyEnv(UnityPy.Environment):
         self,
         store: BundleStore,
         catalog: Collection[str],
+        home: str,
         budget_mb: float = 2048,
     ) -> None:
         super().__init__(path="")
@@ -87,7 +88,7 @@ class LazyEnv(UnityPy.Environment):
         self._touched: set[str] = set()
         self._pending: set[str] = set()
         self._unavailable: set[str] = set()
-        self._cab_map = CabMap(os.path.join(store.cache_dir, ".meta", "cabs.msgpack"))
+        self._cab_map = CabMap(os.path.join(home, "cabs.msgpack"))
 
     def __contains__(self, bundle: str) -> bool:
         return bundle.lower() in self._catalog

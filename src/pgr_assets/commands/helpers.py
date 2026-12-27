@@ -1,8 +1,10 @@
 import argparse
+import os
 from collections.abc import Iterable, Iterator, Sequence
 from contextlib import contextmanager
 from typing import Literal
 
+from platformdirs import user_cache_dir
 from tap import Tap
 
 from pgr_assets.asset_paths import TEMP_BUNDLE_MARKER, TEXTURE_BUNDLE_MARKER
@@ -25,7 +27,7 @@ class BaseArgs(Tap):
     game_dir: str | None = None  # Path to an installed game directory
     obb: str | None = None  # Read an Android asset pack, needs --version
     version: str | None = None  # The version of an --obb
-    cache_dir: str = ".env"  # Directory for cached bundles and catalogs
+    cache_dir: str = ".env"  # Directory for downloaded bundles
 
     def configure(self) -> None:
         # Accept --log-level after the subcommand too; SUPPRESS stops the subparser
@@ -132,10 +134,16 @@ def highlight(text: str, patterns: Sequence[str]) -> str:
     return "".join(out)
 
 
+def resolve_home() -> str:
+    return os.environ.get("PGR_ASSETS_HOME") or user_cache_dir(
+        "pgr-assets", appauthor=False
+    )
+
+
 def open_game_from_args(args: BaseArgs) -> Game:
     return open_game(
         args.preset,
-        args.cache_dir,
+        resolve_home(),
         channel=Channel.PREDOWNLOAD if args.prerelease else Channel.DEFAULT,
         patch=args.patch,
         install=args.game_dir,
@@ -151,7 +159,7 @@ def open_lazy_env(args: BaseArgs) -> Iterator[LazyEnv]:
     """
     game = open_game_from_args(args)
     catalog = {name.lower() for name in game.catalog.entries}
-    env = LazyEnv(BundleStore(game, args.cache_dir), catalog)
+    env = LazyEnv(BundleStore(game, args.cache_dir), catalog, resolve_home())
     try:
         yield env
     finally:
